@@ -1,0 +1,331 @@
+MI FINANZAS
+Guía maestra de creación, instalación,configuración y puesta en marcha
+Instrucciones para una IA con acceso directo al computador
+Aplicación web PWA · React · TypeScript · Supabase · PostgreSQLPerfiles individuales + espacio financiero compartido · Moneda COP
+1. Propósito y alcance
+Este documento instruye a un agente de IA con capacidad de operar el computador (terminal, navegador, sistema de archivos y herramientas de desarrollo) para completar la instalación y puesta en marcha de Mi Finanzas. El agente debe trabajar directamente sobre el equipo, no limitarse a entregar instrucciones.
+Regla principalInspeccionar antes de modificar. Ejecutar tareas seguras de forma autónoma. Pedir autorización antes de compras, contratación de planes, publicación pública, borrado de datos, cambios destructivos o acciones que expongan información.
+El resultado esperado es una aplicación financiera personal y compartida, accesible desde PC y celular mediante navegador y, cuando esté configurada la PWA, instalable como aplicación.
+Decisiones confirmadas
+Nombre provisional: Mi Finanzas.
+Moneda principal: pesos colombianos (COP). Mostrar importes con formato es-CO.
+Dos cuentas individuales: cada persona inicia sesión con su propio correo y contraseña.
+Privacidad por defecto: los ingresos, gastos, tarjetas, deudas y metas personales solo son visibles para su propietario.
+Espacio compartido: ambos integrantes pueden registrar y consultar movimientos marcados como compartidos.
+Registro manual más funciones automáticas: cálculos, resúmenes, presupuestos y recordatorios dentro de la aplicación.
+Acceso desde celular y PC; aplicación web adaptable y PWA.
+Diseño preferido: oscuro, moderno, elegante, con acentos verdes; incorporar modo claro más adelante.
+Alojamiento inicial de bajo costo o gratuito, verificando siempre límites y condiciones actuales.
+2. Estado inicial y advertencia sobre el proyecto
+El proyecto inicial entregado junto con esta guía se llama mi-finanzas-inicial.zip. Contiene una base React + TypeScript + Vite, integración inicial con Supabase, un esquema SQL y una interfaz preliminar.
+No asumir que está terminadoLa primera entrega es un prototipo de desarrollo. El agente debe revisar el código, instalar dependencias, compilar, corregir errores y completar las funciones faltantes. No debe publicar ni tratar la versión inicial como producto final.
+Si el ZIP está disponible en la carpeta Descargas, Escritorio o como archivo adjunto de la conversación, localizarlo sin inventar rutas. Si no está presente, solicitar al usuario que lo coloque en una carpeta accesible o que adjunte el archivo. No reconstruir ni reemplazar silenciosamente el proyecto.
+Alcance funcional final
+Autenticación: registro, inicio y cierre de sesión, recuperación de contraseña y confirmación de correo.
+Perfiles: datos de cada usuario y preferencias personales.
+Espacio compartido: crear hogar, invitar al segundo integrante mediante código de un solo uso o invitación segura, aceptar/revocar invitación y gestionar membresía.
+Dashboard: ingresos, gastos, balance, dinero disponible, comparativo mensual y resumen de gastos.
+Ingresos: sueldo, extras, bonificaciones, trabajos independientes y otros; fecha, categoría, descripción y recurrencia.
+Gastos: categorías configurables, gasto fijo/variable, fecha, notas, adjuntos opcionales y ámbito personal/compartido.
+Presupuestos: límite mensual global y por categoría, alertas visuales y progreso.
+Ahorros: metas personales y compartidas, aportes, saldo y fecha objetivo.
+Cuentas y medios de pago: efectivo, cuentas bancarias como registros manuales, tarjetas débito y crédito.
+Tarjetas de crédito: cupo, saldo utilizado, fecha de corte, fecha límite de pago, compras y cuotas; evitar confundir compra, pago de tarjeta y gasto para no duplicar gastos.
+Deudas: acreedor, saldo, tasa opcional, cuotas, vencimientos y pagos.
+Calendario: pagos próximos, ingresos esperados y recordatorios.
+Informes: historial por mes/año, categorías, exportación CSV/Excel/PDF.
+PWA: instalación, diseño adaptable y experiencia offline limitada con cola de sincronización segura.
+Copias de seguridad y exportación de datos.
+3. Arquitectura técnica objetivo
+Capa
+Tecnología
+Responsabilidad
+Interfaz
+React + TypeScript + Vite
+Pantallas responsive y lógica cliente
+Estilos
+Tailwind CSS o CSS modular
+Sistema visual consistente
+Componentes
+Lucide React
+Iconografía
+Gráficas
+Recharts
+Análisis mensual y categorías
+Backend gestionado
+Supabase
+Auth, PostgreSQL y API
+Base de datos
+PostgreSQL
+Persistencia de información
+Seguridad
+RLS + políticas SQL
+Aislamiento de datos personales y compartidos
+Hosting frontend
+Cloudflare Pages u opción equivalente
+Publicación web
+PWA
+Manifest + Service Worker
+Instalación y caché offline
+Modelo multiusuario
+No crear una única cuenta compartida. Cada integrante tendrá un usuario de autenticación distinto. El espacio del hogar se representa con una entidad household y una tabla de membresías. Cada movimiento debe tener owner_id, scope (personal/shared) y household_id nullable.
+Movimiento personal: owner_id = usuario autenticado, scope = personal, household_id = NULL.
+Movimiento compartido: owner_id = usuario que lo registró, scope = shared, household_id = espacio al que pertenece.
+El acceso a movimientos compartidos se concede a miembros activos del household correspondiente.
+Nunca confiar solo en ocultar botones en React. Toda autorización debe validarse en PostgreSQL mediante RLS.
+Las consultas del dashboard deben distinguir ingresos y gastos, excluir transferencias internas del cálculo de gasto y evitar doble contabilización de pagos de tarjeta.
+4. Fase 0 — inspección segura del computador
+El agente debe comenzar recopilando información del entorno sin instalar ni modificar nada.
+Identificar sistema operativo y versión (probablemente Windows, pero comprobar).
+Identificar arquitectura del sistema (x64/ARM), espacio disponible y permisos de usuario.
+Comprobar si Node.js, npm, Git y un editor (VS Code u otro) ya están instalados.
+Comprobar versiones con node --version, npm --version y git --version.
+Localizar el ZIP del proyecto y comprobar que se puede abrir.
+Comprobar si existe una carpeta de trabajo previa llamada mi-finanzas; si existe, inspeccionarla y no sobrescribirla.
+No mostrar ni registrar contraseñas, tokens, claves privadas ni contenido sensible de archivos .env.
+Comandos de inspección en Windows PowerShell
+Get-ComputerInfo | Select-Object WindowsProductName, WindowsVersion, OsArchitecture
+Get-PSDrive -Name C
+where.exe node; where.exe npm; where.exe git
+node --version; npm --version; git --version
+Si un comando no existe, informar el resultado y pasar a la instalación correspondiente. No asumir que una salida vacía significa que todo está instalado.
+5. Fase 1 — preparar herramientas
+Instalar solo lo que falte. Preferir instaladores oficiales y versiones LTS estables.
+Node.js LTS: https://nodejs.org/
+Git: https://git-scm.com/downloads
+Visual Studio Code, opcional: https://code.visualstudio.com/
+El agente puede usar winget si está disponible, después de verificar el paquete y mostrar el plan de instalación.
+winget --version
+winget install OpenJS.NodeJS.LTS
+winget install Git.Git
+winget install Microsoft.VisualStudioCode
+Control de permisosSi Windows solicita elevación de privilegios, explicar qué paquete se instalará y pedir al usuario que apruebe el cuadro de UAC. No intentar evadir controles del sistema.
+Después de instalar, cerrar y abrir una nueva terminal y volver a comprobar node, npm y git. Si el PATH no se actualiza, reiniciar la terminal antes de diagnosticar un fallo.
+6. Fase 2 — extraer y preparar el proyecto
+Localizar mi-finanzas-inicial.zip.
+Crear una carpeta de trabajo estable, por ejemplo Documents\\Proyectos\\mi-finanzas.
+Si la carpeta ya existe, hacer copia de seguridad antes de modificarla.
+Extraer el ZIP y comprobar que package.json, src, supabase y README.md están presentes.
+Abrir la carpeta raíz correcta; no ejecutar npm desde la carpeta padre.
+Inspeccionar el proyecto y verificar que no contiene credenciales reales.
+Crear un archivo .gitignore que excluya node_modules, dist, .env, .env.local y archivos de logs.
+npm install
+npm run build
+Resolver todos los errores TypeScript, de dependencias y de compilación. No esconderlos con any indiscriminadamente ni desactivar strict. Registrar versiones instaladas y cambios realizados.
+Git
+git init
+git add .
+git commit -m "chore: initial Mi Finanzas setup"
+No publicar el repositorio en GitHub ni hacerlo público sin autorización expresa. Si se solicita GitHub, crear repositorio privado y verificar que .env no esté incluido.
+7. Fase 3 — crear y configurar Supabase
+Supabase será el backend gestionado. El usuario debe iniciar sesión personalmente en https://supabase.com y crear un proyecto en su cuenta. El agente puede navegar y asistir, pero no debe inventar credenciales, aceptar términos por el usuario ni contratar planes.
+Datos que el agente debe pedir al usuario
+Nombre del proyecto (sugerencia: mi-finanzas).
+Contraseña de base de datos: debe introducirla el usuario directamente en el formulario seguro de Supabase; no copiarla al chat ni al código.
+Región: elegir la más cercana disponible que ofrezca latencia razonable para Colombia.
+Confirmación del plan: comenzar con Free si los límites vigentes son adecuados.
+Configuración
+Crear el proyecto y esperar a que la base de datos esté disponible.
+Abrir SQL Editor.
+Revisar el archivo supabase/schema.sql antes de ejecutarlo.
+Ejecutar el esquema en un proyecto nuevo y vacío. Si ya hay tablas o datos, detenerse y preparar una migración segura.
+Revisar que las tablas, funciones, triggers, índices y políticas RLS se hayan creado sin errores.
+En Project Settings / API, obtener Project URL y la clave pública anon/publishable.
+Introducir los valores directamente en el archivo .env local, sin imprimirlos en consola, logs, capturas ni mensajes.
+Nunca usar la clave service_role en React ni en variables VITE_*. La clave pública solo es segura con RLS correcto.
+VITE_SUPABASE_URL=https://TU-PROYECTO.supabase.co
+VITE_SUPABASE_ANON_KEY=TU_CLAVE_PUBLICA
+El archivo .env debe permanecer fuera de Git. Añadir .env y .env.* al .gitignore, conservando .env.example como plantilla sin secretos.
+Revisión obligatoria del SQL inicial
+El esquema SQL inicial es una base, no una auditoría de seguridad completa. Antes de usar dinero real, el agente debe:
+Comprobar que las funciones SECURITY DEFINER fijan search_path y tienen permisos EXECUTE mínimos.
+Revisar que los RPC no permiten enumerar códigos de invitación ni unirse a hogares arbitrarios.
+Añadir expiración, uso único y revocación de invitaciones; no dejar un código permanente como único control.
+Validar el límite de integrantes y evitar condiciones de carrera al aceptar invitaciones.
+Probar cada política RLS con dos usuarios y comprobar que el usuario A no puede leer/editar/eliminar datos personales del usuario B.
+Comprobar que los miembros pueden leer movimientos compartidos y no pueden consultar datos privados del otro.
+Limitar actualización/eliminación de movimientos compartidos según la regla de negocio acordada.
+Revisar la política de perfiles, household_members y households para evitar recursión RLS y filtraciones.
+No considerar una prueba exitosa si solo se inspecciona la interfaz; probar consultas directas autenticadas.
+8. Fase 4 — autenticación y configuración de cuentas
+Configurar Supabase Auth:
+Configurar URL local de desarrollo y URL final de producción en Authentication > URL Configuration.
+Configurar confirmación de correo y recuperación de contraseña.
+Configurar proveedor Email/Password.
+Usar contraseñas robustas y no almacenar contraseñas propias en tablas de la aplicación.
+Crear una cuenta de prueba para el propietario y otra cuenta de prueba para la pareja.
+No crear cuentas usando correos inventados que puedan pertenecer a terceros.
+Para la prueba real, el usuario y su pareja deben completar personalmente sus registros y verificaciones de correo.
+La app debe mostrar errores de autenticación comprensibles, estado de sesión, cierre de sesión, recuperación de contraseña y expiración de sesión. No mostrar detalles internos de SQL al usuario final.
+9. Fase 5 — completar la aplicación
+El agente debe implementar en este orden y no avanzar si las pruebas de la fase anterior fallan.
+Etapa A — estabilizar la base
+Revisar componentes, tipado, estados de carga, errores y validaciones.
+Añadir edición y eliminación de movimientos con confirmación.
+Añadir paginación o carga progresiva del historial.
+Filtrar correctamente por mes, año, usuario y ámbito personal/compartido.
+Usar fechas locales de forma consistente; evitar desfases por UTC.
+Usar numeric/decimal en PostgreSQL y evitar cálculos monetarios con errores de coma flotante en lógica crítica.
+Etapa B — cuentas y transacciones
+Crear tabla accounts para efectivo, cuentas bancarias y medios de pago manuales.
+Crear categorías editables por usuario y categorías comunes del hogar.
+Crear transferencias entre cuentas como tipo separado; no computarlas como ingreso/gasto.
+Registrar fuente, fecha, descripción, categoría, importe, cuenta y notas.
+Permitir dividir un gasto entre personal y compartido solo mediante registros explícitos y trazables.
+Etapa C — tarjetas y deudas
+Modelar tarjeta de crédito con límite, corte y vencimiento.
+Distinguir compra con tarjeta, saldo de tarjeta y pago de tarjeta.
+Un pago de tarjeta reduce la deuda; no debe contabilizarse de nuevo como gasto si la compra ya fue registrada.
+Modelar compras a cuotas con número de cuota, total de cuotas, interés y saldo pendiente.
+No guardar números completos de tarjeta, CVV, PIN ni credenciales bancarias.
+Etapa D — presupuesto y metas
+Presupuestos mensuales por categoría y ámbito.
+Metas de ahorro personales y compartidas con aportes y saldo.
+Gastos recurrentes y recordatorios configurables.
+Alertas cuando se acerque o supere el presupuesto.
+Etapa E — informes
+Gráficas mensuales de ingresos y gastos.
+Distribución de gastos por categoría.
+Comparación mes contra mes y año contra año.
+Exportación CSV y PDF; Excel si aporta valor.
+Asegurar que los informes respetan el mismo aislamiento RLS que la aplicación.
+10. Fase 6 — PWA y trabajo sin conexión
+No declarar que la aplicación funciona offline hasta implementar y probar una cola de operaciones.
+Crear manifest.webmanifest con nombre, iconos, colores y display standalone.
+Añadir iconos reales en tamaños requeridos.
+Implementar service worker con caché de recursos estáticos y estrategia de actualización.
+No cachear respuestas privadas de Supabase de forma compartida ni en caché pública.
+Crear almacenamiento local de borradores/operaciones pendientes usando IndexedDB.
+Marcar cada operación con UUID idempotente para impedir duplicados al sincronizar.
+Mostrar estado: sin conexión, pendiente de sincronizar, sincronizado o error.
+Resolver conflictos de edición y borrado con reglas explícitas; nunca sobrescribir silenciosamente.
+Sincronizar solo cuando exista sesión válida y conectividad.
+Probar pérdida de conexión durante alta, reconexión, cierre/recarga y sincronización.
+Seguridad offlineNo guardar tokens de acceso ni datos financieros sensibles en cachés públicas. Si se almacenan movimientos localmente, proteger el acceso del dispositivo, limitar datos persistidos y ofrecer cierre de sesión que limpie los datos locales según una política clara.
+11. Fase 7 — diseño y experiencia de usuario
+Mantener un lenguaje visual coherente y adaptable:
+Diseño oscuro por defecto, fondo verde-negruzco, paneles diferenciados y acentos verde esmeralda.
+Tipografía legible y jerarquía visual clara.
+Navegación lateral en escritorio y navegación compacta en móvil.
+Acciones principales visibles: registrar ingreso, registrar gasto y consultar balance.
+Importes COP con separadores de miles y sin decimales por defecto.
+Formularios con validaciones, estados de carga, confirmaciones y mensajes de error claros.
+Accesibilidad: contraste, foco de teclado, etiquetas de formulario y botones con nombres accesibles.
+No mostrar cifras de ejemplo como si fueran datos reales; usar estados vacíos cuando no existan movimientos.
+12. Fase 8 — pruebas obligatorias
+Prueba con dos usuarios
+Caso
+Acción
+Resultado esperado
+Aislamiento personal
+Usuario A registra un gasto personal; usuario B consulta sus datos.
+B no ve el gasto de A.
+Movimiento compartido
+A crea un gasto compartido en el hogar.
+A y B pueden verlo.
+Registro por B
+B registra un ingreso compartido.
+A y B pueden verlo.
+Edición no autorizada
+B intenta modificar un movimiento personal de A.
+La base de datos rechaza la operación.
+Miembro externo
+Usuario C intenta consultar el hogar sin pertenecer.
+Acceso denegado.
+Código inválido
+Se intenta usar un código falso o revocado.
+No se incorpora al hogar.
+Doble envío
+Se repite la misma solicitud de creación.
+No se duplica la transacción si usa idempotencia.
+Balance mensual
+Se registran ingresos y gastos en meses diferentes.
+Cada mes calcula solo sus movimientos.
+Transferencia
+Se transfiere dinero entre dos cuentas propias.
+No altera ingresos ni gastos globales.
+Pago de tarjeta
+Se paga una compra ya registrada.
+No duplica el gasto.
+Móvil
+Se usa la app en pantalla estrecha.
+No hay desbordamiento ni controles inaccesibles.
+PWA
+Se instala desde un navegador compatible.
+Abre en modo aplicación y muestra icono.
+Offline
+Se registra una operación sin conexión y se reconecta.
+La operación se sincroniza una sola vez.
+El agente debe automatizar las pruebas que sea posible y realizar pruebas manuales de interfaz y permisos. Entregar un reporte con PASS/FAIL, evidencia y defectos pendientes.
+13. Fase 9 — publicación
+Publicar únicamente cuando las pruebas críticas de seguridad, datos y autenticación estén aprobadas.
+Crear repositorio privado si el usuario lo autoriza.
+Configurar variables de entorno en el proveedor de hosting, nunca dentro del código fuente.
+Configurar build command npm run build y output directory dist.
+Configurar fallback de rutas SPA si la aplicación lo necesita.
+Añadir URL de producción a Supabase Auth Redirect URLs.
+Usar HTTPS y revisar headers de seguridad.
+Comprobar que el frontend no incluye service_role ni secretos.
+Probar el sitio publicado desde un celular y otro computador.
+Verificar límites gratuitos, suspensión por inactividad, backups, cuotas y políticas vigentes del proveedor.
+No comprar dominio ni cambiar a un plan pago sin aprobación explícita.
+14. Copias de seguridad y protección de datos
+Implementar exportación manual de datos por usuario y del espacio compartido, respetando permisos.
+Documentar cómo hacer backup de PostgreSQL y qué opciones ofrece el plan contratado.
+No prometer backups automáticos si el plan gratuito no los incluye.
+No compartir archivos .env, exportaciones financieras o capturas con terceros.
+Proporcionar función para eliminar cuenta y exportar datos, con confirmación y explicación de consecuencias.
+Definir cómo se conservan movimientos compartidos si un miembro abandona el hogar.
+No conectar bancos ni almacenar credenciales bancarias en esta etapa.
+15. Reglas de trabajo para la IA operadora
+Trabajar dentro de la carpeta del proyecto identificada y confirmada.
+Antes de cambiar archivos existentes, leerlos y entender su función.
+No borrar, sobrescribir ni migrar datos sin backup y autorización.
+No revelar secretos en respuestas, terminales, logs, capturas o commits.
+No instalar software no relacionado con el proyecto.
+No aceptar compras, suscripciones, contratos, permisos de publicación o cambios de privacidad sin aprobación.
+No afirmar que una tarea terminó si no se ejecutó y verificó.
+Después de cada etapa, ejecutar build y pruebas pertinentes.
+Mantener README actualizado y registrar decisiones técnicas.
+Si una herramienta no está disponible, explicar la limitación y proponer el paso mínimo necesario.
+No sustituir una función real por datos simulados sin etiquetarlos como demo.
+Pedir intervención humana solo para credenciales, códigos de verificación, CAPTCHA, permisos del sistema y decisiones irreversibles.
+16. Criterios de aceptación final
+Dos personas pueden crear y utilizar cuentas independientes.
+Cada persona solo puede ver sus datos privados.
+Ambos pueden registrar y consultar movimientos compartidos.
+Los movimientos se sincronizan correctamente entre dispositivos conectados.
+Dashboard, historial y filtros presentan totales correctos en COP.
+No se duplican gastos por pagos de tarjetas ni transferencias.
+La aplicación es usable en escritorio y móvil.
+La PWA se puede instalar en dispositivos compatibles.
+El modo offline está probado y comunica el estado de sincronización.
+Las políticas RLS han sido verificadas con dos usuarios y un tercero no autorizado.
+La aplicación está publicada solo con autorización y sin secretos expuestos.
+Existe documentación de instalación, operación, backup y recuperación.
+17. Prompt operativo para entregar a la IA
+Copiar el siguiente encargo completo en la IA que tenga acceso al computador. Adjuntar también mi-finanzas-inicial.zip y esta guía.
+INICIO DEL ENCARGOActúa como arquitecto de software, desarrollador full-stack senior, especialista en PostgreSQL/Supabase y operador técnico con acceso directo a este computador. Tu objetivo es instalar, configurar, completar, probar y preparar para publicación la aplicación Mi Finanzas siguiendo estrictamente la Guía Maestra adjunta.
+Lee toda la guía y examina los archivos del proyecto antes de actuar.
+Comienza con la Fase 0: inspecciona el entorno y presenta un diagnóstico breve con herramientas presentes, ausentes y estado del proyecto.
+Continúa autónomamente con las tareas reversibles y seguras. Instala solo dependencias necesarias.
+Solicita mi intervención cuando necesites iniciar sesión, introducir credenciales, aprobar UAC, resolver CAPTCHA, aceptar términos, crear recursos en mi cuenta o autorizar un gasto/publicación.
+No inventes credenciales ni expongas secretos. Introduce las claves directamente en los campos/archivos locales apropiados y nunca las imprimas.
+Implementa el aislamiento de datos con RLS y verifica con dos cuentas independientes. No confíes en restricciones de interfaz.
+No declares completada una fase sin compilar, ejecutar y probar lo correspondiente.
+Mantén un registro de cambios, decisiones, comandos ejecutados, resultados y pendientes.
+Al terminar cada fase, informa qué quedó listo, qué falló y qué necesitás de mí para continuar.
+No publiques el sitio ni contrates servicios pagos hasta obtener mi autorización explícita.
+Tu primera respuesta debe ser un diagnóstico del computador y del proyecto, no una lista genérica de instrucciones. Después ejecuta el trabajo directamente.
+FIN DEL ENCARGOLa guía prevalece sobre suposiciones del agente. Ante contradicciones o riesgos de seguridad, detenerse y pedir confirmación.
+18. Enlaces oficiales de referencia
+Node.js: https://nodejs.org/
+Git: https://git-scm.com/downloads
+Visual Studio Code: https://code.visualstudio.com/
+Supabase: https://supabase.com/
+Documentación Supabase Auth: https://supabase.com/docs/guides/auth
+Documentación Row Level Security: https://supabase.com/docs/guides/database/postgres/row-level-security
+Vite: https://vite.dev/
+React: https://react.dev/
+Cloudflare Pages: https://pages.cloudflare.com/
+MDN Progressive Web Apps: https://developer.mozilla.org/en-US/docs/Web/Progressive_web_apps
