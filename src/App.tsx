@@ -1,25 +1,48 @@
-import { FormEvent, useEffect, useMemo, useState } from "react";
+import { FormEvent, lazy, Suspense, useEffect, useMemo, useState } from "react";
 import { supabase, isSupabaseConfigured } from "./lib/supabase";
-import { MonthlyReport } from "./MonthlyReport";
 import { getPendingTransactions, queueTransaction, removePendingTransaction } from "./offline";
 import {
   Wallet, ArrowDownLeft, ArrowUpRight, Users, UserRound, Plus,
   LogOut, LayoutDashboard, Receipt, PiggyBank, CalendarDays,
-  Settings, Menu, X, TrendingUp, Eye, EyeOff, Copy, Check
+  Menu, X, TrendingUp, Eye, EyeOff, Copy, Check, Pencil, Trash2
 } from "lucide-react";
+import "./dev-mode.css";
+
+const DEV_MODE_STORAGE_KEY = "dev_mode_active";
+const devPassword = import.meta.env.VITE_DEV_PASSWORD || "MaiMaiDev";
+const MonthlyReport = lazy(() => import("./MonthlyReport").then(({ MonthlyReport }) => ({ default: MonthlyReport })));
+const formatAuthError = (message: string) =>
+  /email rate limit exceeded/i.test(message)
+    ? "Supabase limitó temporalmente los correos de registro. Espera antes de volver a intentarlo o configura un proveedor SMTP propio en Supabase. Si ya recibiste el correo, confirma la cuenta e inicia sesión."
+    : message;
 
 type Profile = { id: string; display_name: string | null };
 type Tx = {
-  id: string; title: string; amount: number; type: "income" | "expense";
+  id: string; owner_id: string; title: string; amount: number; type: "income" | "expense";
   category: string; occurred_on: string; scope: "personal" | "shared";
 };
 type View = "dashboard" | "transactions" | "household" | "budgets" | "goals" | "debts";
-type Budget = { id: string; scope: "personal" | "shared"; category: string; month: string; amount: number };
-type Goal = { id: string; scope: "personal" | "shared"; name: string; target_amount: number; saved_amount: number; target_date: string | null };
-type Debt = { id: string; scope: "personal" | "shared"; creditor: string; original_amount: number; balance: number; interest_rate: number | null; due_date: string | null };
+type Budget = { id: string; owner_id: string; scope: "personal" | "shared"; category: string; month: string; amount: number };
+type Goal = { id: string; owner_id: string; scope: "personal" | "shared"; name: string; target_amount: number; saved_amount: number; target_date: string | null };
+type Debt = { id: string; owner_id: string; scope: "personal" | "shared"; creditor: string; original_amount: number; balance: number; interest_rate: number | null; due_date: string | null };
 const money = (n: number) => new Intl.NumberFormat("es-CO", {
   style: "currency", currency: "COP", maximumFractionDigits: 0
 }).format(n);
+
+async function fetchAllTransactions(client: NonNullable<typeof supabase>): Promise<Tx[]> {
+  const pageSize = 500;
+  const transactions: Tx[] = [];
+
+  for (let from = 0; ; from += pageSize) {
+    const { data, error } = await client.from("transactions").select("*")
+      .order("occurred_on", { ascending: false }).order("id", { ascending: false })
+      .range(from, from + pageSize - 1);
+    if (error) throw new Error(error.message);
+    const page = (data ?? []) as Tx[];
+    transactions.push(...page);
+    if (page.length < pageSize) return transactions;
+  }
+}
 
 export default function App() {
   const [session, setSession] = useState<any>(null);
@@ -31,12 +54,20 @@ export default function App() {
   const [view, setView] = useState<View>("dashboard");
   const [scope, setScope] = useState<"all" | "personal" | "shared">("all");
   const [loading, setLoading] = useState(true);
+  const [devLoginRequested, setDevLoginRequested] = useState(false);
   const [authMode, setAuthMode] = useState<"login" | "register">("login");
   const [authEmail, setAuthEmail] = useState("");
   const [authPassword, setAuthPassword] = useState("");
+  const [authBusy, setAuthBusy] = useState(false);
+  const [authError, setAuthError] = useState(false);
+  const [pendingConfirmationEmail, setPendingConfirmationEmail] = useState<string | null>(null);
   const [displayName, setDisplayName] = useState("");
   const [message, setMessage] = useState("");
   const [showForm, setShowForm] = useState(false);
+  const [editingTransaction, setEditingTransaction] = useState<Tx | null>(null);
+  const [editingBudget, setEditingBudget] = useState<Budget | null>(null);
+  const [editingGoal, setEditingGoal] = useState<Goal | null>(null);
+  const [editingDebt, setEditingDebt] = useState<Debt | null>(null);
   const [mobileNav, setMobileNav] = useState(false);
   const [showBalance, setShowBalance] = useState(true);
   const [household, setHousehold] = useState<any>(null);
@@ -49,22 +80,82 @@ export default function App() {
   });
   const [pendingCount, setPendingCount] = useState(0);
   const [online, setOnline] = useState(navigator.onLine);
+  const [devMode, setDevMode] = useState(() => sessionStorage.getItem(DEV_MODE_STORAGE_KEY) === "true");
+  const canWrite = Boolean(supabase && session?.user);
+
+  function activateDevMode() {
+    sessionStorage.setItem(DEV_MODE_STORAGE_KEY, "true");
+    setDevMode(true);
+    setMessage("");
+    setAuthError(false);
+  }
+
+  function clearAuthMessage() {
+    setMessage("");
+    setAuthError(false);
+  }
+
+  async function signOut(): Promise<boolean> {
+    if (!supabase) return true;
+    try {
+      const { error } = await supabase.auth.signOut();
+      if (error) {
+        setMessage(error.message);
+        return false;
+      }
+      return true;
+    } catch (error) {
+      setMessage(error instanceof Error ? error.message : "No se pudo cerrar la sesión.");
+      return false;
+    }
+  }
+
+  async function exitDevMode() {
+    if (session?.user && !(await signOut())) return;
+    sessionStorage.removeItem(DEV_MODE_STORAGE_KEY);
+    setDevMode(false);
+    setShowForm(false);
+    setDevLoginRequested(false);
+    setView("dashboard");
+  }
 
   useEffect(() => {
     if (!supabase) { setLoading(false); return; }
-    supabase.auth.getSession().then(({ data }) => {
-      setSession(data.session);
-      setLoading(false);
-    });
-    const { data: listener } = supabase.auth.onAuthStateChange((_event, next) => {
+    const client = supabase;
+    const { data: listener } = client.auth.onAuthStateChange((_event, next) => {
       setSession(next);
     });
-    return () => listener.subscription.unsubscribe();
+    let active = true;
+    async function initializeSession() {
+      try {
+        const { data, error } = await client.auth.getSession();
+        if (!active) return;
+        if (error) setMessage(error.message);
+        else setSession(data.session);
+      } catch (error) {
+        if (active) setMessage(error instanceof Error ? error.message : "No se pudo recuperar la sesión.");
+      } finally {
+        if (active) setLoading(false);
+      }
+    }
+    void initializeSession();
+    return () => {
+      active = false;
+      listener.subscription.unsubscribe();
+    };
   }, []);
 
   useEffect(() => {
     if (session?.user) loadData();
-    else { setProfile(null); setTransactions([]); setHousehold(null); }
+    else {
+      setProfile(null);
+      setTransactions([]);
+      setBudgets([]);
+      setGoals([]);
+      setDebts([]);
+      setHousehold(null);
+      setPendingCount(0);
+    }
   }, [session]);
 
   useEffect(() => {
@@ -83,19 +174,55 @@ export default function App() {
   }, [session, online]);
 
   async function syncPendingTransactions() {
-    if (!supabase) return;
-    const pending = await getPendingTransactions();
-    setPendingCount(pending.length);
-    for (const operation of pending) {
+    if (!supabase || !session?.user) return;
+    let pending: Record<string, unknown>[];
+    try {
+      pending = await getPendingTransactions();
+    } catch (error) {
+      setMessage(error instanceof Error ? error.message : "No se pudieron leer las operaciones pendientes.");
+      return;
+    }
+    const userId = session.user.id;
+    const ownPending = pending.filter(operation => {
+      const payload = operation.payload;
+      return typeof payload === "object" && payload !== null
+        && "owner_id" in payload && payload.owner_id === userId;
+    });
+    setPendingCount(ownPending.length);
+    for (const operation of ownPending) {
       const key = String(operation.idempotencyKey);
       const payload = operation.payload as Record<string, unknown>;
-      const { error } = await supabase.from("transactions").upsert(payload, { onConflict: "owner_id,idempotency_key" });
-      if (error) return;
-      await removePendingTransaction(key);
+      try {
+        const { error } = await supabase.from("transactions").upsert(payload, { onConflict: "owner_id,idempotency_key" });
+        if (error) {
+          setMessage(`No se pudo sincronizar un movimiento pendiente: ${error.message}`);
+          return;
+        }
+      } catch (error) {
+        setMessage(error instanceof Error ? error.message : "No se pudo sincronizar un movimiento pendiente.");
+        return;
+      }
+      try {
+        await removePendingTransaction(key);
+      } catch (error) {
+        setMessage(error instanceof Error ? error.message : "No se pudo quitar el movimiento sincronizado de la cola local.");
+        return;
+      }
     }
-    const remaining = await getPendingTransactions();
-    setPendingCount(remaining.length);
-    if (pending.length > 0 && remaining.length === 0) {
+    let remaining: Record<string, unknown>[];
+    try {
+      remaining = await getPendingTransactions();
+    } catch (error) {
+      setMessage(error instanceof Error ? error.message : "No se pudo comprobar la cola de sincronización.");
+      return;
+    }
+    const remainingForUser = remaining.filter(operation => {
+      const payload = operation.payload;
+      return typeof payload === "object" && payload !== null
+        && "owner_id" in payload && payload.owner_id === userId;
+    });
+    setPendingCount(remainingForUser.length);
+    if (ownPending.length > 0 && remainingForUser.length === 0) {
       setMessage("Operaciones pendientes sincronizadas.");
       await loadData();
     }
@@ -103,39 +230,72 @@ export default function App() {
 
   async function loadData() {
     if (!supabase || !session?.user) return;
-    const [p, t, h, b, g, d] = await Promise.all([
-      supabase.from("profiles").select("id,display_name").eq("id", session.user.id).maybeSingle(),
-      supabase.from("transactions").select("*").order("occurred_on", { ascending: false }).limit(100),
-      supabase.from("household_members").select("household:households(id,name,invite_code)").limit(1).maybeSingle(),
-      supabase.from("budgets").select("*").order("month", { ascending: false }),
-      supabase.from("savings_goals").select("*").order("created_at", { ascending: false }),
-      supabase.from("debt_accounts").select("*").order("due_date", { ascending: true })
-    ]);
-    if (p.data) setProfile(p.data);
-    if (t.data) setTransactions(t.data as Tx[]);
-    setBudgets((b.data ?? []) as Budget[]);
-    setGoals((g.data ?? []) as Goal[]);
-    setDebts((d.data ?? []) as Debt[]);
-    if (h.data?.household) setHousehold(h.data.household);
-    else setHousehold(null);
-    if (p.error || t.error || b.error || g.error || d.error) {
-      setMessage(p.error?.message || t.error?.message || b.error?.message || g.error?.message || d.error?.message || "");
+    try {
+      const [p, t, h, b, g, d] = await Promise.all([
+        supabase.from("profiles").select("id,display_name").eq("id", session.user.id).maybeSingle(),
+        fetchAllTransactions(supabase),
+        supabase.from("household_members").select("household:households(id,name,invite_code)").limit(1).maybeSingle(),
+        supabase.from("budgets").select("*").order("month", { ascending: false }),
+        supabase.from("savings_goals").select("*").order("created_at", { ascending: false }),
+        supabase.from("debt_accounts").select("*").order("due_date", { ascending: true })
+      ]);
+      if (p.data) setProfile(p.data);
+      setTransactions(t);
+      setBudgets((b.data ?? []) as Budget[]);
+      setGoals((g.data ?? []) as Goal[]);
+      setDebts((d.data ?? []) as Debt[]);
+      if (h.data?.household) setHousehold(h.data.household);
+      else setHousehold(null);
+      if (p.error || h.error || b.error || g.error || d.error) {
+        setMessage(p.error?.message || h.error?.message || b.error?.message || g.error?.message || d.error?.message || "");
+      }
+    } catch (error) {
+      setMessage(error instanceof Error ? error.message : "No se pudieron cargar los datos de la cuenta.");
     }
   }
 
   async function authenticate(e: FormEvent) {
     e.preventDefault();
-    if (!supabase) return;
-    setMessage("");
-    if (authMode === "register") {
-      const { error } = await supabase.auth.signUp({
-        email: authEmail, password: authPassword,
-        options: { data: { display_name: displayName } }
-      });
-      setMessage(error ? error.message : "Cuenta creada. Si la confirmación por correo está activada, revisá tu bandeja de entrada.");
-    } else {
-      const { error } = await supabase.auth.signInWithPassword({ email: authEmail, password: authPassword });
-      if (error) setMessage(error.message);
+    if (!supabase) {
+      setMessage("Supabase no está configurado.");
+      setAuthError(true);
+      return;
+    }
+    if (authMode === "register" && !displayName.trim()) {
+      setMessage("Ingresá tu nombre.");
+      setAuthError(true);
+      return;
+    }
+    if (authBusy) return;
+    setAuthBusy(true);
+    clearAuthMessage();
+    try {
+      if (authMode === "register") {
+        const { data, error } = await supabase.auth.signUp({
+          email: authEmail.trim(), password: authPassword,
+          options: { data: { display_name: displayName.trim() } }
+        });
+        if (error) {
+          setMessage(formatAuthError(error.message));
+          setAuthError(true);
+        } else if (data.session) {
+          setMessage("Cuenta creada.");
+        } else {
+          setPendingConfirmationEmail(authEmail.trim().toLowerCase());
+          setMessage("Cuenta creada. Revisa tu correo para confirmar la dirección antes de volver a registrarte.");
+        }
+      } else {
+        const { error } = await supabase.auth.signInWithPassword({ email: authEmail.trim(), password: authPassword });
+        if (error) {
+          setMessage(formatAuthError(error.message));
+          setAuthError(true);
+        }
+      }
+    } catch (error) {
+      setMessage(formatAuthError(error instanceof Error ? error.message : "No se pudo completar la autenticación."));
+      setAuthError(true);
+    } finally {
+      setAuthBusy(false);
     }
   }
 
@@ -146,16 +306,36 @@ export default function App() {
     if (!form.title.trim() || !Number.isFinite(amount) || amount <= 0) {
       setMessage("Ingresá una descripción y un valor mayor que cero."); return;
     }
-    const key = crypto.randomUUID();
-    const payload: any = {
+    const fields = {
       title: form.title.trim(), amount, type: form.type, category: form.category,
       occurred_on: form.occurred_on, scope: form.scope,
-      owner_id: session.user.id,
       household_id: form.scope === "shared" ? household?.id : null,
-      idempotency_key: key
     };
+    if (editingTransaction) {
+      if (!online) {
+        setMessage("Conectate a internet para editar movimientos.");
+        return;
+      }
+      const { data: updated, error } = await supabase.from("transactions").update(fields)
+        .eq("id", editingTransaction.id).eq("owner_id", session.user.id).select("id").single();
+      if (error || !updated) setMessage(error?.message || "No se pudo encontrar el movimiento para actualizarlo.");
+      else {
+        setShowForm(false);
+        setEditingTransaction(null);
+        setMessage("Movimiento actualizado.");
+        await loadData();
+      }
+      return;
+    }
+    const key = crypto.randomUUID();
+    const payload = { ...fields, owner_id: session.user.id, idempotency_key: key };
     if (!navigator.onLine) {
-      await queueTransaction({ idempotencyKey: key, payload });
+      try {
+        await queueTransaction({ idempotencyKey: key, payload });
+      } catch (error) {
+        setMessage(error instanceof Error ? error.message : "No se pudo guardar el movimiento en la cola offline.");
+        return;
+      }
       setPendingCount((count) => count + 1);
       setShowForm(false);
       setForm({ ...form, title: "", amount: "" });
@@ -170,9 +350,37 @@ export default function App() {
     }
   }
 
+  function editTransaction(transaction: Tx) {
+    setEditingTransaction(transaction);
+    setForm({
+      title: transaction.title,
+      amount: String(transaction.amount),
+      type: transaction.type,
+      category: transaction.category,
+      occurred_on: transaction.occurred_on,
+      scope: transaction.scope
+    });
+    setShowForm(true);
+  }
+
+  async function deleteTransaction(transaction: Tx) {
+    if (!supabase || !session?.user || !online) {
+      setMessage("Conectate a internet para eliminar movimientos.");
+      return;
+    }
+    if (!window.confirm(`¿Eliminar el movimiento "${transaction.title}"? Esta acción no se puede deshacer.`)) return;
+    const { data, error } = await supabase.from("transactions").delete()
+      .eq("id", transaction.id).eq("owner_id", session.user.id).select("id").single();
+    if (error || !data) setMessage(error?.message || "No se pudo encontrar el movimiento para eliminarlo.");
+    else {
+      setMessage("Movimiento eliminado.");
+      await loadData();
+    }
+  }
+
   async function createHousehold(e: FormEvent) {
     e.preventDefault();
-    if (!supabase) return;
+    if (!supabase || !session?.user) return;
     const name = (e.target as any).householdName.value;
     const { data, error } = await supabase.rpc("create_household", { p_name: name });
     setMessage(error ? error.message : "Espacio compartido creado. Compartí el código con tu pareja.");
@@ -181,7 +389,7 @@ export default function App() {
 
   async function joinHousehold(e: FormEvent) {
     e.preventDefault();
-    if (!supabase) return;
+    if (!supabase || !session?.user) return;
     const { error } = await supabase.rpc("join_household", { p_invite_code: inviteCode.trim().toUpperCase() });
     setMessage(error ? error.message : "Te uniste al espacio compartido.");
     if (!error) { setInviteCode(""); await loadData(); }
@@ -190,60 +398,169 @@ export default function App() {
   async function addBudget(e: FormEvent<HTMLFormElement>) {
     e.preventDefault();
     if (!supabase || !session?.user) return;
-    const data = new FormData(e.currentTarget);
+    const formElement = e.currentTarget;
+    const data = new FormData(formElement);
     const amount = Number(data.get("amount"));
     const category = String(data.get("category") || "").trim();
-    if (!category || !Number.isFinite(amount) || amount < 0) return;
+    if (!category || !Number.isFinite(amount) || amount < 0) {
+      setMessage("Ingresá una categoría y un límite válido.");
+      return;
+    }
     const scope = String(data.get("scope") || "personal") as "personal" | "shared";
-    const { error } = await supabase.from("budgets").upsert({
-      owner_id: session.user.id,
+    const fields = {
       household_id: scope === "shared" ? household?.id : null,
       scope, category, amount,
       month: String(data.get("month"))
+    };
+    if (editingBudget) {
+      const { data: updated, error } = await supabase.from("budgets").update(fields)
+        .eq("id", editingBudget.id).eq("owner_id", session.user.id).select("id").single();
+      if (error || !updated) {
+        setMessage(error?.message || "No se pudo encontrar el presupuesto para actualizarlo.");
+        return;
+      }
+      setMessage("Presupuesto actualizado.");
+    } else {
+      const { error } = await supabase.from("budgets").upsert({
+      owner_id: session.user.id,
+      ...fields
     }, { onConflict: "owner_id,household_id,scope,category,month" });
-    setMessage(error ? error.message : "Presupuesto guardado.");
-    if (!error) { e.currentTarget.reset(); await loadData(); }
+      if (error) {
+        setMessage(error.message);
+        return;
+      }
+      setMessage("Presupuesto guardado.");
+    }
+    formElement.reset();
+    setEditingBudget(null);
+    await loadData();
+  }
+
+  async function deleteBudget(budget: Budget) {
+    if (!supabase || !session?.user || !online) {
+      setMessage("Conectate a internet para eliminar presupuestos.");
+      return;
+    }
+    if (!window.confirm(`¿Eliminar el presupuesto "${budget.category}" de ${budget.month}? Esta acción no se puede deshacer.`)) return;
+    const { data, error } = await supabase.from("budgets").delete()
+      .eq("id", budget.id).eq("owner_id", session.user.id).select("id").single();
+    if (error || !data) setMessage(error?.message || "No se pudo encontrar el presupuesto para eliminarlo.");
+    else { setMessage("Presupuesto eliminado."); await loadData(); }
   }
 
   async function addGoal(e: FormEvent<HTMLFormElement>) {
     e.preventDefault();
     if (!supabase || !session?.user) return;
-    const data = new FormData(e.currentTarget);
+    const formElement = e.currentTarget;
+    const data = new FormData(formElement);
     const targetAmount = Number(data.get("targetAmount"));
+    const savedAmount = Number(data.get("savedAmount") || 0);
     const name = String(data.get("name") || "").trim();
-    if (!name || !Number.isFinite(targetAmount) || targetAmount <= 0) return;
+    if (!name || !Number.isFinite(targetAmount) || targetAmount <= 0 || !Number.isFinite(savedAmount) || savedAmount < 0) {
+      setMessage("Ingresá un nombre, una meta válida y un ahorro igual o mayor que cero.");
+      return;
+    }
     const scope = String(data.get("scope") || "personal") as "personal" | "shared";
-    const { error } = await supabase.from("savings_goals").insert({
-      owner_id: session.user.id,
+    const fields = {
       household_id: scope === "shared" ? household?.id : null,
-      scope, name, target_amount: targetAmount,
+      scope, name, target_amount: targetAmount, saved_amount: savedAmount,
       target_date: String(data.get("targetDate") || "") || null
-    });
-    setMessage(error ? error.message : "Meta de ahorro creada.");
-    if (!error) { e.currentTarget.reset(); await loadData(); }
+    };
+    if (editingGoal) {
+      const { data: updated, error } = await supabase.from("savings_goals").update(fields)
+        .eq("id", editingGoal.id).eq("owner_id", session.user.id).select("id").single();
+      if (error || !updated) {
+        setMessage(error?.message || "No se pudo encontrar la meta para actualizarla.");
+        return;
+      }
+      setMessage("Meta actualizada.");
+    } else {
+      const { error } = await supabase.from("savings_goals").insert({ owner_id: session.user.id, ...fields });
+      if (error) {
+        setMessage(error.message);
+        return;
+      }
+      setMessage("Meta de ahorro creada.");
+    }
+    formElement.reset();
+    setEditingGoal(null);
+    await loadData();
+  }
+
+  async function deleteGoal(goal: Goal) {
+    if (!supabase || !session?.user || !online) {
+      setMessage("Conectate a internet para eliminar metas.");
+      return;
+    }
+    if (!window.confirm(`¿Eliminar la meta "${goal.name}"? Esta acción no se puede deshacer.`)) return;
+    const { data, error } = await supabase.from("savings_goals").delete()
+      .eq("id", goal.id).eq("owner_id", session.user.id).select("id").single();
+    if (error || !data) setMessage(error?.message || "No se pudo encontrar la meta para eliminarla.");
+    else { setMessage("Meta eliminada."); await loadData(); }
   }
 
   async function addDebt(e: FormEvent<HTMLFormElement>) {
     e.preventDefault();
     if (!supabase || !session?.user) return;
-    const data = new FormData(e.currentTarget);
+    const formElement = e.currentTarget;
+    const data = new FormData(formElement);
     const balance = Number(data.get("balance"));
+    const originalAmount = Number(data.get("originalAmount") ?? balance);
     const creditor = String(data.get("creditor") || "").trim();
-    if (!creditor || !Number.isFinite(balance) || balance < 0) return;
+    if (!creditor || !Number.isFinite(balance) || balance < 0 || !Number.isFinite(originalAmount) || originalAmount < 0) {
+      setMessage("Ingresá un acreedor y valores válidos para la deuda.");
+      return;
+    }
     const scope = String(data.get("scope") || "personal") as "personal" | "shared";
-    const { error } = await supabase.from("debt_accounts").insert({
-      owner_id: session.user.id,
+    const fields = {
       household_id: scope === "shared" ? household?.id : null,
-      scope, creditor, original_amount: balance, balance,
+      scope, creditor, balance,
       interest_rate: Number(data.get("interest") || 0),
       due_date: String(data.get("dueDate") || "") || null
-    });
-    setMessage(error ? error.message : "Deuda registrada.");
-    if (!error) { e.currentTarget.reset(); await loadData(); }
+    };
+    if (editingDebt) {
+      const { data: updated, error } = await supabase.from("debt_accounts").update({
+        ...fields, original_amount: originalAmount
+      }).eq("id", editingDebt.id).eq("owner_id", session.user.id).select("id").single();
+      if (error || !updated) {
+        setMessage(error?.message || "No se pudo encontrar la deuda para actualizarla.");
+        return;
+      }
+      setMessage("Deuda actualizada.");
+    } else {
+      const { error } = await supabase.from("debt_accounts").insert({
+        owner_id: session.user.id, original_amount: balance, ...fields
+      });
+      if (error) {
+        setMessage(error.message);
+        return;
+      }
+      setMessage("Deuda registrada.");
+    }
+    formElement.reset();
+    setEditingDebt(null);
+    await loadData();
   }
 
+  async function deleteDebt(debt: Debt) {
+    if (!supabase || !session?.user || !online) {
+      setMessage("Conectate a internet para eliminar deudas.");
+      return;
+    }
+    if (!window.confirm(`¿Eliminar la deuda "${debt.creditor}"? Esta acción no se puede deshacer.`)) return;
+    const { data, error } = await supabase.from("debt_accounts").delete()
+      .eq("id", debt.id).eq("owner_id", session.user.id).select("id").single();
+    if (error || !data) setMessage(error?.message || "No se pudo encontrar la deuda para eliminarla.");
+    else { setMessage("Deuda eliminada."); await loadData(); }
+  }
   const filtered = useMemo(() => transactions.filter(t => scope === "all" || t.scope === scope), [transactions, scope]);
   const currentMonth = new Date().toISOString().slice(0, 7);
+  const transactionCategories = useMemo(() => {
+    const defaults = form.type === "income"
+      ? ["Sueldo", "Ingreso extra", "Bonificación", "Negocio", "Otros"]
+      : ["Alimentación", "Transporte", "Vivienda", "Servicios", "Salud", "Educación", "Entretenimiento", "Compras personales", "Deudas", "Otros"];
+    return defaults.includes(form.category) ? defaults : [form.category, ...defaults];
+  }, [form.category, form.type]);
   const monthly = filtered.filter(t => t.occurred_on.slice(0, 7) === currentMonth);
   const income = monthly.filter(t => t.type === "income").reduce((s, t) => s + Number(t.amount), 0);
   const expenses = monthly.filter(t => t.type === "expense").reduce((s, t) => s + Number(t.amount), 0);
@@ -252,20 +569,28 @@ export default function App() {
   const preview = new URLSearchParams(window.location.search).get("informe");
   if (preview) {
     const sample: Tx[] = preview === "vacio" ? [] : [
-      { id: "1", title: "Sueldo", amount: 3200000, type: "income", category: "Sueldo", occurred_on: "2026-12-01", scope: "personal" },
-      { id: "2", title: "Mercado", amount: 450000, type: "expense", category: "Alimentación", occurred_on: "2026-12-03", scope: "shared" },
-      { id: "3", title: "Bus", amount: 180000, type: "expense", category: "Transporte", occurred_on: "2026-12-04", scope: "personal" },
-      { id: "4", title: "Luz", amount: 90000, type: "expense", category: "Servicios", occurred_on: "2026-12-06", scope: "shared" },
-      { id: "5", title: "Cine", amount: 120000, type: "expense", category: "Entretenimiento", occurred_on: "2026-12-08", scope: "personal" },
+      { id: "1", owner_id: "sample", title: "Sueldo", amount: 3200000, type: "income", category: "Sueldo", occurred_on: "2026-12-01", scope: "personal" },
+      { id: "2", owner_id: "sample", title: "Mercado", amount: 450000, type: "expense", category: "Alimentación", occurred_on: "2026-12-03", scope: "shared" },
+      { id: "3", owner_id: "sample", title: "Bus", amount: 180000, type: "expense", category: "Transporte", occurred_on: "2026-12-04", scope: "personal" },
+      { id: "4", owner_id: "sample", title: "Luz", amount: 90000, type: "expense", category: "Servicios", occurred_on: "2026-12-06", scope: "shared" },
+      { id: "5", owner_id: "sample", title: "Cine", amount: 120000, type: "expense", category: "Entretenimiento", occurred_on: "2026-12-08", scope: "personal" },
     ];
-    return <div className="preview-report"><MonthlyReport transactions={sample} scope="all" /></div>;
+    return <div className="preview-report"><Suspense fallback={<div className="panel report-panel">Cargando informe…</div>}><MonthlyReport transactions={sample} scope="all" /></Suspense></div>;
   }
 
-  if (!isSupabaseConfigured) return <SetupScreen />;
   if (loading) return <div className="center-screen">Cargando Mi Finanzas…</div>;
-  if (!session) return <AuthScreen mode={authMode} setMode={setAuthMode}
+  if (!isSupabaseConfigured && !devMode) return <SetupScreen onDevModeLogin={activateDevMode} />;
+  if (!session && devMode && devLoginRequested) return <AuthScreen mode={authMode} setMode={setAuthMode}
     email={authEmail} setEmail={setAuthEmail} password={authPassword} setPassword={setAuthPassword}
-    name={displayName} setName={setDisplayName} onSubmit={authenticate} message={message} />;
+    name={displayName} setName={setDisplayName} onSubmit={authenticate} message={message} messageIsError={authError}
+    authBusy={authBusy} clearMessage={clearAuthMessage} pendingConfirmationEmail={pendingConfirmationEmail}
+    onDevModeLogin={activateDevMode} devLoginRequired />;
+  if (!session && !devMode) return <AuthScreen mode={authMode} setMode={setAuthMode}
+    email={authEmail} setEmail={setAuthEmail} password={authPassword} setPassword={setAuthPassword}
+    name={displayName} setName={setDisplayName} onSubmit={authenticate} message={message} messageIsError={authError}
+    authBusy={authBusy} clearMessage={clearAuthMessage} pendingConfirmationEmail={pendingConfirmationEmail}
+    onDevModeLogin={activateDevMode} />;
+  const canManage = Boolean(devMode && canWrite && online);
 
   return (
     <div className="app-shell">
@@ -283,20 +608,34 @@ export default function App() {
           <NavButton icon={<Users/>} label="Espacio compartido" active={view === "household"} onClick={() => {setView("household");setMobileNav(false)}}/>
         </nav>
         <div className="sidebar-bottom">
-          <div className="profile-mini"><div className="avatar">{(profile?.display_name || session.user.email || "U").slice(0,1).toUpperCase()}</div>
-            <div className="profile-copy"><strong>{profile?.display_name || "Mi perfil"}</strong><span>{session.user.email}</span></div>
+          <div className="profile-mini"><div className="avatar">{(profile?.display_name || session?.user?.email || "U").slice(0,1).toUpperCase()}</div>
+            <div className="profile-copy"><strong>{profile?.display_name || (devMode && !session ? "Acceso de demostración" : "Mi perfil")}</strong><span>{session?.user?.email || "Solo lectura"}</span></div>
           </div>
-          <button className="nav-button" onClick={() => supabase?.auth.signOut()}><LogOut size={18}/> Cerrar sesión</button>
+          {devMode
+            ? <button className="nav-button" onClick={exitDevMode}><LogOut size={18}/> Salir del Modo Dev</button>
+            : <button className="nav-button" onClick={() => {void signOut()}}><LogOut size={18}/> Cerrar sesión</button>}
         </div>
       </aside>
 
       <main className="main-area">
         <header className="topbar">
           <button className="icon-btn mobile-menu" onClick={() => setMobileNav(true)}><Menu/></button>
-          <div><span className="eyebrow">CONTROL FINANCIERO PERSONAL</span><h1>{view === "dashboard" ? "Resumen general" : view === "transactions" ? "Movimientos" : view === "budgets" ? "Presupuestos" : view === "goals" ? "Metas de ahorro" : view === "debts" ? "Deudas" : "Espacio compartido"}</h1><small className={`sync-status ${online ? "online" : "offline"}`}>{online ? "Conectado" : "Sin conexión"}{pendingCount > 0 ? ` · ${pendingCount} pendiente${pendingCount === 1 ? "" : "s"}` : ""}</small></div>
-          <button className="primary-btn top-add" onClick={() => setShowForm(true)}><Plus size={17}/> Nuevo movimiento</button>
+          <div>
+            <span className="eyebrow">CONTROL FINANCIERO PERSONAL</span>
+            <h1>{view === "dashboard" ? "Resumen general" : view === "transactions" ? "Movimientos" : view === "budgets" ? "Presupuestos" : view === "goals" ? "Metas de ahorro" : view === "debts" ? "Deudas" : "Espacio compartido"}</h1>
+            <small className={`sync-status ${devMode && !session ? "offline" : online ? "online" : "offline"}`}>
+              {devMode && !session ? "Sin sesión Supabase" : online ? "Conectado" : "Sin conexión"}
+              {session && pendingCount > 0 ? ` · ${pendingCount} pendiente${pendingCount === 1 ? "" : "s"}` : ""}
+            </small>
+          </div>
+          {devMode && <span className="dev-mode-badge">MODO DEV</span>}
+          {canWrite && <button className="primary-btn top-add" onClick={() => {setEditingTransaction(null);setForm({...form,title:"",amount:""});setShowForm(true)}}><Plus size={17}/> Nuevo movimiento</button>}
         </header>
 
+        {devMode && <div className="notice dev-mode-notice" role="status">
+          <span>{canWrite ? "Modo Dev autenticado. Las operaciones siguen protegidas por los permisos de tu cuenta." : "Modo Dev de solo lectura: inicia sesión con una cuenta Supabase para habilitar cambios."}</span>
+          {!canWrite && isSupabaseConfigured && <button className="dev-mode-login-link" onClick={() => {setAuthMode("login");setDevLoginRequested(true)}}>Iniciar sesión</button>}
+        </div>}
         {message && <div className="notice" role="status">{message}<button onClick={() => setMessage("")}>×</button></div>}
 
         {view !== "household" && <div className="scope-tabs">
@@ -311,11 +650,13 @@ export default function App() {
             <SummaryCard title="Gastos del mes" amount={money(expenses)} icon={<ArrowUpRight/>} tone="red" note="Movimientos registrados"/>
             <div className="summary-card balance-card"><div className="card-top"><span>Balance registrado</span><button className="eye-btn" onClick={() => setShowBalance(!showBalance)}>{showBalance ? <Eye size={17}/> : <EyeOff size={17}/>}</button></div><strong>{showBalance ? money(balance) : "••••••••"}</strong><small>Ingresos menos gastos</small></div>
           </section>
-          <MonthlyReport transactions={monthly} scope={scope} />
+          <Suspense fallback={<div className="panel report-panel">Cargando informe…</div>}>
+            <MonthlyReport transactions={monthly} scope={scope} />
+          </Suspense>
           <section className="content-grid">
             <div className="panel transactions-panel">
               <div className="panel-heading"><div><span className="eyebrow">ACTIVIDAD RECIENTE</span><h2>Últimos movimientos</h2></div><button className="text-btn" onClick={() => setView("transactions")}>Ver todos</button></div>
-              <TransactionList items={filtered.slice(0,6)}/>
+              <TransactionList items={filtered.slice(0,6)} userId={session?.user?.id} canManage={canManage} onEdit={editTransaction} onDelete={deleteTransaction}/>
             </div>
             <div className="panel insight-panel">
               <div className="panel-heading"><div><span className="eyebrow">ESTADO ACTUAL</span><h2>Tu dinero</h2></div><div className="insight-icon"><TrendingUp/></div></div>
@@ -330,13 +671,13 @@ export default function App() {
 
         {view === "transactions" && <section className="panel full-panel">
           <div className="panel-heading"><div><span className="eyebrow">REGISTRO</span><h2>Todos tus movimientos</h2></div><span className="count-pill">{filtered.length} registros</span></div>
-          <TransactionList items={filtered}/>
+          <TransactionList items={filtered} userId={session?.user?.id} canManage={canManage} onEdit={editTransaction} onDelete={deleteTransaction}/>
         </section>}
 
         {view === "household" && <section className="panel household-panel">
           <div className="panel-heading"><div><span className="eyebrow">FINANZAS EN EQUIPO</span><h2>Espacio compartido</h2></div><Users className="section-icon"/></div>
           <p className="muted">Creá un espacio para vos y tu pareja. Los movimientos compartidos serán visibles para los integrantes; los personales seguirán siendo privados.</p>
-          {household ? <div className="invite-card">
+          {!canWrite ? <div className="empty-state"><strong>Vista de solo lectura</strong><span>Iniciá sesión para gestionar el espacio compartido.</span></div> : household ? <div className="invite-card">
             <span className="eyebrow">CÓDIGO DE INVITACIÓN</span><div className="invite-code">{household.invite_code}</div>
             <button className="secondary-btn" onClick={() => {navigator.clipboard?.writeText(household.invite_code);setCopied(true);setTimeout(()=>setCopied(false),1600)}}>{copied ? <Check size={16}/> : <Copy size={16}/>} {copied ? "Copiado" : "Copiar código"}</button>
             <p>Enviá este código a tu pareja. Debe crear su propia cuenta y unirse desde esta misma sección.</p>
@@ -348,63 +689,68 @@ export default function App() {
 
         {view === "budgets" && <section className="panel full-panel">
           <div className="panel-heading"><div><span className="eyebrow">PLAN MENSUAL</span><h2>Presupuestos</h2></div></div>
-          <form className="mini-form inline-form" onSubmit={addBudget}>
-            <label>Categoría<input name="category" placeholder="Alimentación" required /></label>
-            <label>Mes<input name="month" type="month" defaultValue={currentMonth} required /></label>
-            <label>Límite COP<input name="amount" type="number" min="0" step="1" required /></label>
-            <label>Ámbito<select name="scope"><option value="personal">Personal</option><option value="shared" disabled={!household}>Compartido</option></select></label>
-            <button className="primary-btn">Guardar presupuesto</button>
-          </form>
+          {canWrite && <form key={editingBudget?.id || "new-budget"} className="mini-form inline-form" onSubmit={addBudget}>
+            <label>Categoría<input name="category" defaultValue={editingBudget?.category || ""} placeholder="Alimentación" required /></label>
+            <label>Mes<input name="month" type="month" defaultValue={editingBudget?.month || currentMonth} required /></label>
+            <label>Límite COP<input name="amount" type="number" min="0" step="1" defaultValue={editingBudget?.amount ?? ""} required /></label>
+            <label>Ámbito<select name="scope" defaultValue={editingBudget?.scope || "personal"}><option value="personal">Personal</option><option value="shared" disabled={!household}>Compartido</option></select></label>
+            <button className="primary-btn">{editingBudget ? "Guardar cambios" : "Guardar presupuesto"}</button>
+            {editingBudget && <button type="button" className="secondary-btn" onClick={() => setEditingBudget(null)}>Cancelar edición</button>}
+          </form>}
           {!budgets.length ? <div className="empty-state"><PiggyBank/><strong>Aún no hay presupuestos</strong><span>Creá límites mensuales por categoría.</span></div> :
           <div className="card-grid">{budgets.filter(b => scope === "all" || b.scope === scope).map(b => {
             const spent = monthly.filter(t => t.type === "expense" && t.category === b.category).reduce((sum,t) => sum + Number(t.amount),0);
             const percent = b.amount > 0 ? Math.min(100, spent / Number(b.amount) * 100) : 100;
-            return <article className="metric-card" key={b.id}><div className="card-top"><strong>{b.category}</strong><span>{b.month}</span></div><strong>{money(Number(b.amount))}</strong><div className="progress-line"><span style={{width:`${percent}%`, background: percent >= 100 ? "#f18b83" : undefined}} /></div><small>{money(spent)} utilizado · {Math.round(percent)}%</small></article>;
+            return <article className="metric-card" key={b.id}><div className="card-top"><strong>{b.category}</strong><span>{b.month}</span></div><strong>{money(Number(b.amount))}</strong><div className="progress-line"><span style={{width:`${percent}%`, background: percent >= 100 ? "#f18b83" : undefined}} /></div><small>{money(spent)} utilizado · {Math.round(percent)}%</small>{canManage && b.owner_id === session?.user?.id && <RecordActions onEdit={() => setEditingBudget(b)} onDelete={() => deleteBudget(b)}/>}</article>;
           })}</div>}
         </section>}
 
         {view === "goals" && <section className="panel full-panel">
           <div className="panel-heading"><div><span className="eyebrow">AHORROS</span><h2>Metas</h2></div></div>
-          <form className="mini-form inline-form" onSubmit={addGoal}>
-            <label>Nombre<input name="name" placeholder="Viaje, emergencia..." required /></label>
-            <label>Meta COP<input name="targetAmount" type="number" min="1" step="1" required /></label>
-            <label>Fecha objetivo<input name="targetDate" type="date" /></label>
-            <label>Ámbito<select name="scope"><option value="personal">Personal</option><option value="shared" disabled={!household}>Compartida</option></select></label>
-            <button className="primary-btn">Crear meta</button>
-          </form>
+          {canWrite && <form key={editingGoal?.id || "new-goal"} className="mini-form inline-form" onSubmit={addGoal}>
+            <label>Nombre<input name="name" defaultValue={editingGoal?.name || ""} placeholder="Viaje, emergencia..." required /></label>
+            <label>Meta COP<input name="targetAmount" type="number" min="1" step="1" defaultValue={editingGoal?.target_amount ?? ""} required /></label>
+            <label>Ahorrado COP<input name="savedAmount" type="number" min="0" step="1" defaultValue={editingGoal?.saved_amount ?? 0} required /></label>
+            <label>Fecha objetivo<input name="targetDate" type="date" defaultValue={editingGoal?.target_date || ""} /></label>
+            <label>Ámbito<select name="scope" defaultValue={editingGoal?.scope || "personal"}><option value="personal">Personal</option><option value="shared" disabled={!household}>Compartida</option></select></label>
+            <button className="primary-btn">{editingGoal ? "Guardar cambios" : "Crear meta"}</button>
+            {editingGoal && <button type="button" className="secondary-btn" onClick={() => setEditingGoal(null)}>Cancelar edición</button>}
+          </form>}
           {!goals.length ? <div className="empty-state"><TrendingUp/><strong>Aún no tienes metas</strong><span>Define un objetivo y registra cuánto llevas ahorrado.</span></div> :
           <div className="card-grid">{goals.filter(g => scope === "all" || g.scope === scope).map(g => {
             const percent = Math.min(100, Number(g.saved_amount) / Number(g.target_amount) * 100);
-            return <article className="metric-card" key={g.id}><div className="card-top"><strong>{g.name}</strong><span>{g.scope === "shared" ? "Compartida" : "Personal"}</span></div><strong>{money(Number(g.saved_amount))}</strong><small>de {money(Number(g.target_amount))}</small><div className="progress-line"><span style={{width:`${percent}%`}} /></div><small>{Math.round(percent)}% completado</small></article>;
+            return <article className="metric-card" key={g.id}><div className="card-top"><strong>{g.name}</strong><span>{g.scope === "shared" ? "Compartida" : "Personal"}</span></div><strong>{money(Number(g.saved_amount))}</strong><small>de {money(Number(g.target_amount))}</small><div className="progress-line"><span style={{width:`${percent}%`}} /></div><small>{Math.round(percent)}% completado</small>{canManage && g.owner_id === session?.user?.id && <RecordActions onEdit={() => setEditingGoal(g)} onDelete={() => deleteGoal(g)}/>}</article>;
           })}</div>}
         </section>}
 
         {view === "debts" && <section className="panel full-panel">
           <div className="panel-heading"><div><span className="eyebrow">OBLIGACIONES</span><h2>Deudas</h2></div></div>
-          <form className="mini-form inline-form" onSubmit={addDebt}>
-            <label>Acreedor<input name="creditor" placeholder="Banco, persona..." required /></label>
-            <label>Saldo COP<input name="balance" type="number" min="0" step="1" required /></label>
-            <label>Interés %<input name="interest" type="number" min="0" step="0.001" defaultValue="0" /></label>
-            <label>Vencimiento<input name="dueDate" type="date" /></label>
-            <label>Ámbito<select name="scope"><option value="personal">Personal</option><option value="shared" disabled={!household}>Compartida</option></select></label>
-            <button className="primary-btn">Registrar deuda</button>
-          </form>
+          {canWrite && <form key={editingDebt?.id || "new-debt"} className="mini-form inline-form" onSubmit={addDebt}>
+            <label>Acreedor<input name="creditor" defaultValue={editingDebt?.creditor || ""} placeholder="Banco, persona..." required /></label>
+            <label>Saldo COP<input name="balance" type="number" min="0" step="1" defaultValue={editingDebt?.balance ?? ""} required /></label>
+            {editingDebt && <label>Valor original COP<input name="originalAmount" type="number" min="0" step="1" defaultValue={editingDebt.original_amount} required /></label>}
+            <label>Interés %<input name="interest" type="number" min="0" step="0.001" defaultValue={editingDebt?.interest_rate ?? 0} /></label>
+            <label>Vencimiento<input name="dueDate" type="date" defaultValue={editingDebt?.due_date || ""} /></label>
+            <label>Ámbito<select name="scope" defaultValue={editingDebt?.scope || "personal"}><option value="personal">Personal</option><option value="shared" disabled={!household}>Compartida</option></select></label>
+            <button className="primary-btn">{editingDebt ? "Guardar cambios" : "Registrar deuda"}</button>
+            {editingDebt && <button type="button" className="secondary-btn" onClick={() => setEditingDebt(null)}>Cancelar edición</button>}
+          </form>}
           {!debts.length ? <div className="empty-state"><CalendarDays/><strong>No hay deudas registradas</strong><span>Agrega acreedores y fechas de vencimiento.</span></div> :
-          <div className="card-grid">{debts.filter(d => scope === "all" || d.scope === scope).map(d => <article className="metric-card" key={d.id}><div className="card-top"><strong>{d.creditor}</strong><span>{d.scope === "shared" ? "Compartida" : "Personal"}</span></div><strong>{money(Number(d.balance))}</strong><small>Original: {money(Number(d.original_amount))}</small><small>Interés: {d.interest_rate ?? 0}% · Vence: {d.due_date ? new Date(d.due_date+"T12:00:00").toLocaleDateString("es-CO") : "Sin fecha"}</small></article>)}</div>}
+          <div className="card-grid">{debts.filter(d => scope === "all" || d.scope === scope).map(d => <article className="metric-card" key={d.id}><div className="card-top"><strong>{d.creditor}</strong><span>{d.scope === "shared" ? "Compartida" : "Personal"}</span></div><strong>{money(Number(d.balance))}</strong><small>Original: {money(Number(d.original_amount))}</small><small>Interés: {d.interest_rate ?? 0}% · Vence: {d.due_date ? new Date(d.due_date+"T12:00:00").toLocaleDateString("es-CO") : "Sin fecha"}</small>{canManage && d.owner_id === session?.user?.id && <RecordActions onEdit={() => setEditingDebt(d)} onDelete={() => deleteDebt(d)}/>}</article>)}</div>}
         </section>}
 
       </main>
 
       {showForm && <div className="modal-backdrop" onMouseDown={e => {if(e.target === e.currentTarget)setShowForm(false)}}>
         <form className="modal" onSubmit={addTransaction}>
-          <div className="modal-heading"><div><span className="eyebrow">NUEVO REGISTRO</span><h2>Agregar movimiento</h2></div><button type="button" className="icon-btn" onClick={() => setShowForm(false)}><X/></button></div>
+          <div className="modal-heading"><div><span className="eyebrow">{editingTransaction ? "EDITAR REGISTRO" : "NUEVO REGISTRO"}</span><h2>{editingTransaction ? "Editar movimiento" : "Agregar movimiento"}</h2></div><button type="button" className="icon-btn" onClick={() => {setShowForm(false);setEditingTransaction(null)}}><X/></button></div>
           <div className="type-switch"><button type="button" className={form.type==="expense"?"active expense":""} onClick={()=>setForm({...form,type:"expense"})}>Gasto</button><button type="button" className={form.type==="income"?"active income":""} onClick={()=>setForm({...form,type:"income"})}>Ingreso</button></div>
           <label>Descripción<input value={form.title} onChange={e=>setForm({...form,title:e.target.value})} placeholder="Ej. Mercado, sueldo, transporte" required/></label>
           <label>Valor en pesos colombianos<input type="number" min="1" step="1" value={form.amount} onChange={e=>setForm({...form,amount:e.target.value})} placeholder="0" required/></label>
-          <div className="form-row"><label>Categoría<select value={form.category} onChange={e=>setForm({...form,category:e.target.value})}>{(form.type==="income"?["Sueldo","Ingreso extra","Bonificación","Negocio","Otros"]:["Alimentación","Transporte","Vivienda","Servicios","Salud","Educación","Entretenimiento","Compras personales","Deudas","Otros"]).map(c=><option key={c}>{c}</option>)}</select></label><label>Fecha<input type="date" value={form.occurred_on} onChange={e=>setForm({...form,occurred_on:e.target.value})} required/></label></div>
+          <div className="form-row"><label>Categoría<select value={form.category} onChange={e=>setForm({...form,category:e.target.value})}>{transactionCategories.map(c=><option key={c}>{c}</option>)}</select></label><label>Fecha<input type="date" value={form.occurred_on} onChange={e=>setForm({...form,occurred_on:e.target.value})} required/></label></div>
           <label>Tipo de movimiento<select value={form.scope} onChange={e=>setForm({...form,scope:e.target.value as any})}><option value="personal">Personal — privado</option><option value="shared" disabled={!household}>Compartido — visible para el hogar</option></select></label>
           {!household && <small className="field-hint">Primero creá o uníte a un espacio compartido para registrar gastos del hogar.</small>}
-          <button className="primary-btn submit-btn"><Plus size={17}/> Guardar movimiento</button>
+          <button className="primary-btn submit-btn">{editingTransaction ? <Check size={17}/> : <Plus size={17}/>} {editingTransaction ? "Guardar cambios" : "Guardar movimiento"}</button>
         </form>
       </div>}
     </div>
@@ -413,11 +759,99 @@ export default function App() {
 
 function NavButton({icon,label,active,onClick}:any){return <button className={`nav-button ${active?"active":""}`} onClick={onClick}>{icon}<span>{label}</span></button>}
 function SummaryCard({title,amount,icon,tone,note}:any){return <div className="summary-card"><div className="card-top"><span>{title}</span><div className={`metric-icon ${tone}`}>{icon}</div></div><strong>{amount}</strong><small>{note}</small></div>}
-function TransactionList({items}:{items:Tx[]}) {
+function TransactionList({items,userId,canManage,onEdit,onDelete}:{
+  items:Tx[];
+  userId?:string;
+  canManage:boolean;
+  onEdit:(transaction:Tx)=>void;
+  onDelete:(transaction:Tx)=>void;
+}) {
   if (!items.length) return <div className="empty-state"><div className="empty-icon"><Receipt/></div><strong>Aún no hay movimientos</strong><span>Cuando registres ingresos o gastos, aparecerán aquí.</span></div>;
-  return <div className="transaction-list">{items.map(t=><div className="transaction-row" key={t.id}><div className={`transaction-icon ${t.type}`}>{t.type==="income"?<ArrowDownLeft/>:<ArrowUpRight/>}</div><div className="transaction-info"><strong>{t.title}</strong><span>{t.category} · {new Date(t.occurred_on+"T12:00:00").toLocaleDateString("es-CO")} · {t.scope==="shared"?"Compartido":"Personal"}</span></div><strong className={`transaction-amount ${t.type}`}>{t.type==="income"?"+":"−"}{money(Number(t.amount))}</strong></div>)}</div>;
+  return <div className="transaction-list">{items.map(t=><div className="transaction-row" key={t.id}><div className={`transaction-icon ${t.type}`}>{t.type==="income"?<ArrowDownLeft/>:<ArrowUpRight/>}</div><div className="transaction-info"><strong>{t.title}</strong><span>{t.category} · {new Date(t.occurred_on+"T12:00:00").toLocaleDateString("es-CO")} · {t.scope==="shared"?"Compartido":"Personal"}</span></div><strong className={`transaction-amount ${t.type}`}>{t.type==="income"?"+":"−"}{money(Number(t.amount))}</strong>{canManage && t.owner_id === userId && <RecordActions onEdit={() => onEdit(t)} onDelete={() => onDelete(t)}/>}</div>)}</div>;
 }
-function AuthScreen({mode,setMode,email,setEmail,password,setPassword,name,setName,onSubmit,message}:any) {
-  return <div className="auth-layout"><div className="auth-decoration"><div className="brand light"><div className="brand-mark"><Wallet/></div><span>mi<span className="brand-accent">finanzas</span></span></div><div className="auth-hero"><span className="eyebrow">TUS FINANZAS, BAJO CONTROL</span><h1>Entendé tu dinero.<br/><em>Decidí mejor.</em></h1><p>Un solo lugar para organizar tus ingresos, gastos y metas personales o compartidas.</p><div className="auth-points"><span><UserRound/> Perfiles independientes</span><span><Users/> Finanzas compartidas</span><span><CalendarDays/> Historial organizado</span></div></div><div className="auth-foot">MI FINANZAS · CONTROL PERSONAL</div></div><div className="auth-form-wrap"><form className="auth-form" onSubmit={onSubmit}><span className="eyebrow">{mode==="login"?"BIENVENIDO DE NUEVO":"EMPEZÁ A ORGANIZARTE"}</span><h2>{mode==="login"?"Iniciar sesión":"Crear tu cuenta"}</h2><p>{mode==="login"?"Ingresá para consultar tus finanzas.":"Creá tu cuenta personal para empezar."}</p>{mode==="register"&&<label>Nombre<input value={name} onChange={e=>setName(e.target.value)} placeholder="Tu nombre" required/></label>}<label>Correo electrónico<input type="email" value={email} onChange={e=>setEmail(e.target.value)} placeholder="correo@ejemplo.com" required/></label><label>Contraseña<input type="password" minLength={8} value={password} onChange={e=>setPassword(e.target.value)} placeholder="Mínimo 8 caracteres" required/></label>{message&&<div className="notice">{message}</div>}<button className="primary-btn auth-submit">{mode==="login"?"Entrar":"Crear cuenta"}</button><div className="auth-toggle">{mode==="login"?"¿Todavía no tenés cuenta?":"¿Ya tenés cuenta?"} <button type="button" onClick={()=>setMode(mode==="login"?"register":"login")}>{mode==="login"?"Registrate":"Iniciá sesión"}</button></div></form></div></div>;
+function RecordActions({onEdit,onDelete}: {onEdit:()=>void;onDelete:()=>void}) {
+  return <div className="record-actions">
+    <button type="button" className="record-action" aria-label="Editar" title="Editar" onClick={onEdit}><Pencil size={15}/></button>
+    <button type="button" className="record-action danger" aria-label="Eliminar" title="Eliminar" onClick={onDelete}><Trash2 size={15}/></button>
+  </div>;
 }
-function SetupScreen(){return <div className="setup-screen"><div className="setup-card"><div className="brand"><div className="brand-mark"><Wallet/></div><span>mi<span className="brand-accent">finanzas</span></span></div><h1>Conectemos tu base de datos</h1><p>La URL o la clave de Supabase todavía tienen valores de ejemplo. Reemplazalos por los datos reales del proyecto para habilitar el inicio de sesión y la creación de cuentas.</p><ol><li>Creá un proyecto en Supabase.</li><li>Ejecutá el archivo <code>supabase/schema.sql</code> en SQL Editor.</li><li>En <code>.env</code>, completá <code>VITE_SUPABASE_URL</code> y <code>VITE_SUPABASE_ANON_KEY</code> con Project URL y la clave pública anon o publishable.</li><li>Reiniciá el servidor con <code>npm run dev</code>.</li></ol><p className="muted">No pongás nunca la clave service_role en el frontend.</p></div></div>}
+function DevModeAccess({ onActivate }: { onActivate: () => void }) {
+  const [open, setOpen] = useState(false);
+  const [password, setPassword] = useState("");
+  const [showPassword, setShowPassword] = useState(false);
+  const [error, setError] = useState("");
+
+  function submit(e: FormEvent) {
+    e.preventDefault();
+    if (password !== devPassword) {
+      setError("Contraseña de desarrollador incorrecta");
+      return;
+    }
+    onActivate();
+    setOpen(false);
+    setPassword("");
+    setError("");
+  }
+
+  return <>
+    <button className="dev-mode-launcher" type="button" title="Modo Dev" aria-label="Modo Dev" onClick={() => setOpen(true)}>
+      <Eye size={17}/>
+    </button>
+    {open && <div className="modal-backdrop dev-mode-backdrop" onMouseDown={e => { if (e.target === e.currentTarget) setOpen(false); }}>
+      <form className="modal dev-mode-modal" onSubmit={submit}>
+        <div className="modal-heading">
+          <div><span className="eyebrow">ACCESO DE DESARROLLADOR</span><h2>Modo Dev</h2></div>
+          <button type="button" className="icon-btn" aria-label="Cerrar" onClick={() => setOpen(false)}><X/></button>
+        </div>
+        <label htmlFor="dev-password">Contraseña</label>
+        <div className="dev-password-field">
+          <input id="dev-password" type={showPassword ? "text" : "password"} value={password}
+            onChange={e => { setPassword(e.target.value); setError(""); }} autoComplete="current-password" required/>
+          <button type="button" className="dev-password-toggle" aria-label={showPassword ? "Ocultar contraseña" : "Mostrar contraseña"}
+            onClick={() => setShowPassword(value => !value)}>{showPassword ? <EyeOff size={17}/> : <Eye size={17}/>}</button>
+        </div>
+        {error && <p className="dev-mode-error" role="alert">{error}</p>}
+        <button className="primary-btn submit-btn" type="submit">Ingresar</button>
+      </form>
+    </div>}
+  </>;
+}
+
+function AuthScreen({mode,setMode,email,setEmail,password,setPassword,name,setName,onSubmit,message,messageIsError,authBusy,clearMessage,pendingConfirmationEmail,onDevModeLogin,devLoginRequired}:any) {
+  const [showPassword, setShowPassword] = useState(false);
+  const waitingForConfirmation = mode === "register"
+    && pendingConfirmationEmail === email.trim().toLowerCase();
+
+  return <div className="auth-layout">
+    <div className="auth-decoration">
+      <div className="brand light"><div className="brand-mark"><Wallet/></div><span>mi<span className="brand-accent">finanzas</span></span></div>
+      <div className="auth-hero">
+        <span className="eyebrow">TUS FINANZAS, BAJO CONTROL</span>
+        <h1>Entendé tu dinero.<br/><em>Decidí mejor.</em></h1>
+        <p>Un solo lugar para organizar tus ingresos, gastos y metas personales o compartidas.</p>
+        <div className="auth-points"><span><UserRound/> Perfiles independientes</span><span><Users/> Finanzas compartidas</span><span><CalendarDays/> Historial organizado</span></div>
+      </div>
+      <div className="auth-foot">MI FINANZAS · CONTROL PERSONAL</div>
+    </div>
+    <div className="auth-form-wrap">
+      <form className="auth-form" onSubmit={onSubmit}>
+        <span className="eyebrow">{devLoginRequired ? "MODO DEV · AUTENTICACIÓN" : mode==="login"?"BIENVENIDO DE NUEVO":"EMPEZÁ A ORGANIZARTE"}</span>
+        <h2>{mode==="login"?"Iniciar sesión":"Crear tu cuenta"}</h2>
+        <p>{devLoginRequired ? "Crea una cuenta o inicia sesión con Supabase; Modo Dev respetará los permisos de esa cuenta." : mode==="login"?"Ingresá para consultar tus finanzas.":"Creá tu cuenta personal para empezar."}</p>
+        {mode==="register"&&<label>Nombre<input value={name} onChange={e=>{setName(e.target.value);clearMessage();}} placeholder="Tu nombre" required/></label>}
+        <label>Correo electrónico<input type="email" value={email} onChange={e=>{setEmail(e.target.value);clearMessage();}} placeholder="correo@ejemplo.com" required/></label>
+        <label>Contraseña
+          <div className="auth-password-field">
+            <input type={showPassword ? "text" : "password"} minLength={mode==="register" ? 8 : undefined} autoComplete={mode==="register" ? "new-password" : "current-password"} value={password} onChange={e=>{setPassword(e.target.value);clearMessage();}} placeholder={mode==="register" ? "Mínimo 8 caracteres" : "Contraseña"} required/>
+            <button type="button" className="auth-password-toggle" aria-label={showPassword ? "Ocultar contraseña" : "Mostrar contraseña"} title={showPassword ? "Ocultar contraseña" : "Mostrar contraseña"} onClick={()=>setShowPassword(value=>!value)}>{showPassword ? <EyeOff size={17}/> : <Eye size={17}/>}</button>
+          </div>
+        </label>
+        {message&&<div className={`notice${messageIsError ? " error" : ""}`} role={messageIsError ? "alert" : "status"}>{message}</div>}
+        <button className="primary-btn auth-submit" disabled={authBusy || waitingForConfirmation}>{authBusy ? "Procesando…" : waitingForConfirmation ? "Revisa tu correo" : mode==="login"?"Entrar":"Crear cuenta"}</button>
+        <div className="auth-toggle">{mode==="login"?"¿Todavía no tenés cuenta?":"¿Ya tenés cuenta?"} <button type="button" disabled={authBusy} onClick={()=>{clearMessage();setMode(mode==="login"?"register":"login");}}>{mode==="login"?"Registrate":"Iniciá sesión"}</button></div>
+      </form>
+    </div>
+    {!devLoginRequired && <DevModeAccess onActivate={onDevModeLogin}/>}
+  </div>;
+}
+function SetupScreen({onDevModeLogin}: {onDevModeLogin: () => void}){return <div className="setup-screen"><div className="setup-card"><div className="brand"><div className="brand-mark"><Wallet/></div><span>mi<span className="brand-accent">finanzas</span></span></div><h1>Conectemos tu base de datos</h1><p>La URL o la clave de Supabase todavía tienen valores de ejemplo. Reemplazalos por los datos reales del proyecto para habilitar el inicio de sesión y la creación de cuentas.</p><ol><li>Creá un proyecto en Supabase.</li><li>Ejecutá el archivo <code>supabase/schema.sql</code> en SQL Editor.</li><li>En <code>.env</code>, completá <code>VITE_SUPABASE_URL</code> y <code>VITE_SUPABASE_ANON_KEY</code> con Project URL y la clave pública anon o publishable.</li><li>Reiniciá el servidor con <code>npm run dev</code>.</li></ol><p className="muted">No pongás nunca la clave service_role en el frontend.</p></div><DevModeAccess onActivate={onDevModeLogin}/></div>}

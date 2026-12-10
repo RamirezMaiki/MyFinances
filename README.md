@@ -2,18 +2,15 @@
 
 Aplicación web adaptable (React + TypeScript + Vite) para registrar ingresos y gastos personales y compartidos.
 
-## Estado de esta primera entrega
+## Funcionalidades
 
-Incluye:
-- Registro e inicio de sesión con Supabase Auth.
-- Perfil personal asociado a cada cuenta.
-- Creación de un espacio compartido de dos integrantes mediante código.
-- Ingresos y gastos personales o compartidos.
-- Resumen de ingresos, gastos y balance.
-- Historial de movimientos y filtros por ámbito.
-- Políticas RLS para separar los datos personales y permitir acceso a movimientos compartidos.
-
-Todavía no incluye sincronización offline, presupuestos, tarjetas, deudas, metas, recordatorios ni despliegue. Esos módulos se desarrollan en las siguientes etapas.
+- Registro e inicio de sesión con Supabase Auth y perfil asociado a la cuenta.
+- Movimientos personales o compartidos, resumen e informe mensual.
+- Cola offline para movimientos pendientes de sincronización.
+- Presupuestos, metas de ahorro y deudas.
+- Espacio compartido para dos integrantes.
+- Modo Dev: permite ver el sistema sin sesión Supabase y, después de iniciar sesión, crear, editar y eliminar registros propios en los módulos disponibles.
+- Políticas RLS para proteger el acceso a los datos.
 
 ## Requisitos
 
@@ -30,7 +27,10 @@ Todavía no incluye sincronización offline, presupuestos, tarjetas, deudas, met
 ```env
 VITE_SUPABASE_URL=https://TU-PROYECTO.supabase.co
 VITE_SUPABASE_ANON_KEY=TU_CLAVE_PUBLICA
+VITE_DEV_PASSWORD=MaiMaiDev
 ```
+
+`VITE_DEV_PASSWORD` solo habilita la interfaz de Modo Dev: no sustituye la autenticación de Supabase. Las variables `VITE_*` se incluyen en el cliente y no deben contener claves privadas. El Modo Dev sin una sesión Supabase real permanece en solo lectura y RLS conserva los permisos de la cuenta autenticada.
 
 5. Instalá dependencias y ejecutá:
 
@@ -40,6 +40,10 @@ npm run dev
 ```
 
 6. Abrí la URL local que indique Vite.
+
+### Límite de correos de registro
+
+Supabase aplica límites al envío de correos de confirmación; la aplicación no puede aumentarlos ni saltárselos. Si aparece `email rate limit exceeded`, espera antes de volver a intentarlo o configura un proveedor SMTP propio en la configuración de autenticación del proyecto Supabase. No guardes credenciales SMTP en variables `VITE_*`. Después de un registro que requiere confirmación, el formulario evita volver a enviar el mismo registro durante esa sesión; puedes cambiar a **Iniciar sesión** para entrar cuando confirmes el correo.
 
 ## Crear el espacio para la pareja
 
@@ -56,11 +60,8 @@ npm run dev
 - Nunca publiques `service_role` ni secretos de servidor en el frontend.
 - El código de invitación debe compartirse solo con la persona que querés incorporar.
 
-## Desarrollo futuro
+## Pendiente
 
-1. Validar autenticación, permisos y movimientos con dos cuentas reales.
-2. Completar edición y eliminación de movimientos.
-3. Añadir presupuestos, tarjetas, deudas y metas.
-4. Añadir gráficos e informes mensuales.
-5. Añadir PWA, caché y cola offline con sincronización segura.
-6. Publicar en Cloudflare Pages.
+- Validar autenticación, confirmación de correo y permisos con cuentas de prueba.
+- Completar interfaces para tarjetas, cuentas y movimientos recurrentes.
+- Revisar despliegue y configuración de la PWA.
