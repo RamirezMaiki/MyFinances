@@ -9,7 +9,9 @@ Aplicación web adaptable (React + TypeScript + Vite) para registrar ingresos y 
 - Cola offline para movimientos pendientes de sincronización.
 - Presupuestos, metas de ahorro y deudas.
 - Espacio compartido para dos integrantes.
-- Modo Dev: permite ver el sistema sin sesión Supabase y, después de iniciar sesión, crear, editar y eliminar registros propios en los módulos disponibles.
+- Usuarios autenticados pueden crear, editar y eliminar sus propios registros en los módulos disponibles.
+- Historial de actividad: registra altas, modificaciones y eliminaciones de datos de la cuenta autenticada.
+- Modo Dev: permite ver el sistema sin sesión Supabase y, después de iniciar sesión, gestionar registros propios.
 - Políticas RLS para proteger el acceso a los datos.
 
 ## Requisitos
@@ -20,7 +22,7 @@ Aplicación web adaptable (React + TypeScript + Vite) para registrar ingresos y 
 ## Configuración
 
 1. Creá un proyecto en https://supabase.com.
-2. En el panel de Supabase, abrí **SQL Editor** y ejecutá todo el contenido de `supabase/schema.sql`.
+2. En el panel de Supabase, abrí **SQL Editor** y ejecutá `supabase/schema.sql` y después `supabase/audit_log.sql`.
 3. En **Project Settings > API**, copiá Project URL y la clave pública `anon` (o publishable).
 4. Copiá `.env.example` a `.env` y completá:
 
@@ -57,6 +59,8 @@ Supabase aplica límites al envío de correos de confirmación; la aplicación n
 
 - La aplicación utiliza únicamente la clave pública de Supabase en el navegador.
 - Las políticas RLS de PostgreSQL controlan el acceso a los datos.
+- El historial se escribe mediante triggers de base de datos; cada usuario solo puede consultar sus propias acciones y no puede modificarlas ni borrarlas desde la aplicación.
+- Si ya habías ejecutado `schema.sql`, ejecutá únicamente `supabase/audit_log.sql` para activar el historial.
 - Nunca publiques `service_role` ni secretos de servidor en el frontend.
 - El código de invitación debe compartirse solo con la persona que querés incorporar.
 

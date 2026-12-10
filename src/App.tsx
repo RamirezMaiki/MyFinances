@@ -4,7 +4,7 @@ import { getPendingTransactions, queueTransaction, removePendingTransaction } fr
 import {
   Wallet, ArrowDownLeft, ArrowUpRight, Users, UserRound, Plus,
   LogOut, LayoutDashboard, Receipt, PiggyBank, CalendarDays,
-  Menu, X, TrendingUp, Eye, EyeOff, Copy, Check, Pencil, Trash2
+  Menu, X, TrendingUp, Eye, EyeOff, Copy, Check, Pencil, Trash2, History
 } from "lucide-react";
 import "./dev-mode.css";
 
@@ -21,10 +21,88 @@ type Tx = {
   id: string; owner_id: string; title: string; amount: number; type: "income" | "expense";
   category: string; occurred_on: string; scope: "personal" | "shared";
 };
-type View = "dashboard" | "transactions" | "household" | "budgets" | "goals" | "debts";
+type View = "dashboard" | "transactions" | "household" | "budgets" | "goals" | "debts" | "activity";
 type Budget = { id: string; owner_id: string; scope: "personal" | "shared"; category: string; month: string; amount: number };
 type Goal = { id: string; owner_id: string; scope: "personal" | "shared"; name: string; target_amount: number; saved_amount: number; target_date: string | null };
 type Debt = { id: string; owner_id: string; scope: "personal" | "shared"; creditor: string; original_amount: number; balance: number; interest_rate: number | null; due_date: string | null };
+type ActivityLogEntry = {
+  id: number;
+  entity_table: string;
+  entity_id: string | null;
+  operation: "INSERT" | "UPDATE" | "DELETE";
+  old_data: Record<string, unknown> | null;
+  new_data: Record<string, unknown> | null;
+  created_at: string;
+};
+const activityEntityLabels: Record<string, string> = {
+  profiles: "perfil",
+  households: "espacio compartido",
+  household_members: "integrante del espacio compartido",
+  household_invites: "invitación",
+  transactions: "movimiento",
+  accounts: "cuenta",
+  categories: "categoría",
+  budgets: "presupuesto",
+  savings_goals: "meta de ahorro",
+  credit_cards: "tarjeta",
+  debt_accounts: "deuda",
+  recurring_items: "movimiento recurrente"
+};
+const activityFieldLabels: Record<string, string> = {
+  display_name: "Nombre",
+  name: "Nombre",
+  title: "Descripción",
+  amount: "Valor",
+  type: "Tipo",
+  category: "Categoría",
+  occurred_on: "Fecha",
+  scope: "Ámbito",
+  month: "Mes",
+  target_amount: "Valor objetivo",
+  saved_amount: "Valor ahorrado",
+  target_date: "Fecha objetivo",
+  creditor: "Acreedor",
+  original_amount: "Valor original",
+  balance: "Saldo",
+  interest_rate: "Interés",
+  due_date: "Vencimiento",
+  role: "Rol",
+  active: "Activo",
+  frequency: "Frecuencia",
+  next_date: "Próxima fecha",
+  kind: "Tipo",
+  credit_limit: "Límite",
+  used_balance: "Saldo utilizado",
+  cut_day: "Día de corte",
+  due_day: "Día de pago"
+};
+const activityCurrencyFields = new Set([
+  "amount", "target_amount", "saved_amount", "original_amount", "balance", "credit_limit", "used_balance"
+]);
+
+function activityValueLabel(field: string, value: unknown): string {
+  if (value === null || value === undefined) return "—";
+  if (activityCurrencyFields.has(field) && Number.isFinite(Number(value))) return money(Number(value));
+  if (field === "type") return value === "income" ? "Ingreso" : value === "expense" ? "Gasto" : String(value);
+  if (field === "scope") return value === "shared" ? "Compartido" : value === "personal" ? "Personal" : String(value);
+  if (typeof value === "boolean") return value ? "Sí" : "No";
+  return String(value);
+}
+
+function activityChanges(entry: ActivityLogEntry): Array<{ label: string; value: string }> {
+  const before = entry.old_data ?? {};
+  const after = entry.new_data ?? {};
+  const snapshot = entry.operation === "DELETE" ? before : after;
+  return Object.entries(activityFieldLabels).flatMap(([field, label]) => {
+    if (entry.operation === "UPDATE" && JSON.stringify(before[field]) === JSON.stringify(after[field])) return [];
+    if (!(field in snapshot)) return [];
+    const newValue = activityValueLabel(field, snapshot[field]);
+    const value = entry.operation === "UPDATE"
+      ? `${activityValueLabel(field, before[field])} → ${newValue}`
+      : newValue;
+    return [{ label, value }];
+  });
+}
 const money = (n: number) => new Intl.NumberFormat("es-CO", {
   style: "currency", currency: "COP", maximumFractionDigits: 0
 }).format(n);
@@ -51,6 +129,9 @@ export default function App() {
   const [budgets, setBudgets] = useState<Budget[]>([]);
   const [goals, setGoals] = useState<Goal[]>([]);
   const [debts, setDebts] = useState<Debt[]>([]);
+  const [activityLogs, setActivityLogs] = useState<ActivityLogEntry[]>([]);
+  const [activityLoading, setActivityLoading] = useState(false);
+  const [activityError, setActivityError] = useState("");
   const [view, setView] = useState<View>("dashboard");
   const [scope, setScope] = useState<"all" | "personal" | "shared">("all");
   const [loading, setLoading] = useState(true);
@@ -153,10 +234,38 @@ export default function App() {
       setBudgets([]);
       setGoals([]);
       setDebts([]);
+      setActivityLogs([]);
       setHousehold(null);
       setPendingCount(0);
     }
   }, [session]);
+
+  useEffect(() => {
+    if (view !== "activity" || !session?.user || !supabase) return;
+    let active = true;
+    async function loadActivity(client: NonNullable<typeof supabase>) {
+      setActivityLoading(true);
+      setActivityError("");
+      try {
+        const { data, error } = await client.from("activity_logs")
+          .select("id,entity_table,entity_id,operation,old_data,new_data,created_at")
+          .order("created_at", { ascending: false }).limit(200);
+        if (error) {
+          throw new Error(error.message);
+        }
+        if (active) setActivityLogs((data ?? []) as ActivityLogEntry[]);
+      } catch (error) {
+        if (active) {
+          const detail = error instanceof Error ? ` (${error.message})` : "";
+          setActivityError(`No se pudo cargar el historial. Aplica supabase/audit_log.sql en el proyecto Supabase.${detail}`);
+        }
+      } finally {
+        if (active) setActivityLoading(false);
+      }
+    }
+    void loadActivity(supabase);
+    return () => { active = false; };
+  }, [view, session]);
 
   useEffect(() => {
     const updateConnection = () => setOnline(navigator.onLine);
@@ -590,7 +699,7 @@ export default function App() {
     name={displayName} setName={setDisplayName} onSubmit={authenticate} message={message} messageIsError={authError}
     authBusy={authBusy} clearMessage={clearAuthMessage} pendingConfirmationEmail={pendingConfirmationEmail}
     onDevModeLogin={activateDevMode} />;
-  const canManage = Boolean(devMode && canWrite && online);
+  const canManage = Boolean(canWrite && online);
 
   return (
     <div className="app-shell">
@@ -606,6 +715,7 @@ export default function App() {
           <NavButton icon={<TrendingUp/>} label="Metas de ahorro" active={view === "goals"} onClick={() => {setView("goals");setMobileNav(false)}}/> 
           <NavButton icon={<CalendarDays/>} label="Deudas" active={view === "debts"} onClick={() => {setView("debts");setMobileNav(false)}}/>
           <NavButton icon={<Users/>} label="Espacio compartido" active={view === "household"} onClick={() => {setView("household");setMobileNav(false)}}/>
+          {session?.user && <NavButton icon={<History/>} label="Historial" active={view === "activity"} onClick={() => {setView("activity");setMobileNav(false)}}/>}
         </nav>
         <div className="sidebar-bottom">
           <div className="profile-mini"><div className="avatar">{(profile?.display_name || session?.user?.email || "U").slice(0,1).toUpperCase()}</div>
@@ -622,14 +732,14 @@ export default function App() {
           <button className="icon-btn mobile-menu" onClick={() => setMobileNav(true)}><Menu/></button>
           <div>
             <span className="eyebrow">CONTROL FINANCIERO PERSONAL</span>
-            <h1>{view === "dashboard" ? "Resumen general" : view === "transactions" ? "Movimientos" : view === "budgets" ? "Presupuestos" : view === "goals" ? "Metas de ahorro" : view === "debts" ? "Deudas" : "Espacio compartido"}</h1>
+            <h1>{view === "dashboard" ? "Resumen general" : view === "transactions" ? "Movimientos" : view === "budgets" ? "Presupuestos" : view === "goals" ? "Metas de ahorro" : view === "debts" ? "Deudas" : view === "activity" ? "Historial de actividad" : "Espacio compartido"}</h1>
             <small className={`sync-status ${devMode && !session ? "offline" : online ? "online" : "offline"}`}>
               {devMode && !session ? "Sin sesión Supabase" : online ? "Conectado" : "Sin conexión"}
               {session && pendingCount > 0 ? ` · ${pendingCount} pendiente${pendingCount === 1 ? "" : "s"}` : ""}
             </small>
           </div>
           {devMode && <span className="dev-mode-badge">MODO DEV</span>}
-          {canWrite && <button className="primary-btn top-add" onClick={() => {setEditingTransaction(null);setForm({...form,title:"",amount:""});setShowForm(true)}}><Plus size={17}/> Nuevo movimiento</button>}
+          {canWrite && view !== "activity" && <button className="primary-btn top-add" onClick={() => {setEditingTransaction(null);setForm({...form,title:"",amount:""});setShowForm(true)}}><Plus size={17}/> Nuevo movimiento</button>}
         </header>
 
         {devMode && <div className="notice dev-mode-notice" role="status">
@@ -638,7 +748,7 @@ export default function App() {
         </div>}
         {message && <div className="notice" role="status">{message}<button onClick={() => setMessage("")}>×</button></div>}
 
-        {view !== "household" && <div className="scope-tabs">
+        {view !== "household" && view !== "activity" && <div className="scope-tabs">
           <button className={scope === "all" ? "selected" : ""} onClick={() => setScope("all")}>Todos</button>
           <button className={scope === "personal" ? "selected" : ""} onClick={() => setScope("personal")}>Personales</button>
           <button className={scope === "shared" ? "selected" : ""} onClick={() => setScope("shared")}>Compartidos</button>
@@ -685,6 +795,28 @@ export default function App() {
             <form onSubmit={createHousehold} className="mini-form"><h3>Crear espacio</h3><label>Nombre del espacio<input name="householdName" placeholder="Ej. Finanzas de casa" required/></label><button className="primary-btn">Crear espacio compartido</button></form>
             <form onSubmit={joinHousehold} className="mini-form"><h3>Unirme a un espacio</h3><label>Código de invitación<input value={inviteCode} onChange={e=>setInviteCode(e.target.value)} placeholder="Ingresá el código" required/></label><button className="secondary-btn">Unirme</button></form>
           </div>}
+        </section>}
+
+        {view === "activity" && <section className="panel full-panel">
+          <div className="panel-heading"><div><span className="eyebrow">AUDITORÍA PERSONAL</span><h2>Actividad reciente</h2></div><History className="section-icon"/></div>
+          <p className="muted">Aquí quedan registrados los cambios guardados en el sistema. Se muestran hasta 200 acciones de tu cuenta.</p>
+          {activityLoading ? <div className="empty-state">Cargando historial…</div>
+            : activityError ? <div className="notice error" role="alert">{activityError}</div>
+            : !activityLogs.length ? <div className="empty-state"><History/><strong>Aún no hay actividad registrada</strong><span>Cuando crees, edites o elimines datos, aparecerán aquí.</span></div>
+            : <ol className="activity-list">{activityLogs.map(entry => {
+              const action = entry.operation === "INSERT" ? "Creó" : entry.operation === "UPDATE" ? "Modificó" : "Eliminó";
+              const entity = activityEntityLabels[entry.entity_table] || "registro";
+              const changes = activityChanges(entry);
+              return <li className="activity-entry" key={entry.id}>
+                <div className="activity-entry-marker"/>
+                <div className="activity-entry-content">
+                  <div className="activity-entry-heading"><strong>{action} · {entity}</strong><time dateTime={entry.created_at}>{new Date(entry.created_at).toLocaleString("es-CO")}</time></div>
+                  {changes.length > 0 && <ul className="activity-change-list">{changes.map(change =>
+                    <li key={change.label}><span>{change.label}</span><strong>{change.value}</strong></li>
+                  )}</ul>}
+                </div>
+              </li>;
+            })}</ol>}
         </section>}
 
         {view === "budgets" && <section className="panel full-panel">
