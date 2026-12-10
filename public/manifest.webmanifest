@@ -1,0 +1,13 @@
+{
+  "name": "Mi Finanzas",
+  "short_name": "Mi Finanzas",
+  "description": "Control personal y compartido de finanzas",
+  "start_url": "/",
+  "scope": "/",
+  "display": "standalone",
+  "background_color": "#101713",
+  "theme_color": "#101713",
+  "icons": [
+    { "src": "/icon.svg", "sizes": "any", "type": "image/svg+xml", "purpose": "any maskable" }
+  ]
+}

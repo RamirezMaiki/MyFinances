@@ -1,6 +1,7 @@
 import { FormEvent, useEffect, useMemo, useState } from "react";
 import { supabase, isSupabaseConfigured } from "./lib/supabase";
 import { MonthlyReport } from "./MonthlyReport";
+import { getPendingTransactions, queueTransaction, removePendingTransaction } from "./offline";
 import {
   Wallet, ArrowDownLeft, ArrowUpRight, Users, UserRound, Plus,
   LogOut, LayoutDashboard, Receipt, PiggyBank, CalendarDays,
@@ -12,7 +13,10 @@ type Tx = {
   id: string; title: string; amount: number; type: "income" | "expense";
   category: string; occurred_on: string; scope: "personal" | "shared";
 };
-type View = "dashboard" | "transactions" | "household";
+type View = "dashboard" | "transactions" | "household" | "budgets" | "goals" | "debts";
+type Budget = { id: string; scope: "personal" | "shared"; category: string; month: string; amount: number };
+type Goal = { id: string; scope: "personal" | "shared"; name: string; target_amount: number; saved_amount: number; target_date: string | null };
+type Debt = { id: string; scope: "personal" | "shared"; creditor: string; original_amount: number; balance: number; interest_rate: number | null; due_date: string | null };
 const money = (n: number) => new Intl.NumberFormat("es-CO", {
   style: "currency", currency: "COP", maximumFractionDigits: 0
 }).format(n);
@@ -21,6 +25,9 @@ export default function App() {
   const [session, setSession] = useState<any>(null);
   const [profile, setProfile] = useState<Profile | null>(null);
   const [transactions, setTransactions] = useState<Tx[]>([]);
+  const [budgets, setBudgets] = useState<Budget[]>([]);
+  const [goals, setGoals] = useState<Goal[]>([]);
+  const [debts, setDebts] = useState<Debt[]>([]);
   const [view, setView] = useState<View>("dashboard");
   const [scope, setScope] = useState<"all" | "personal" | "shared">("all");
   const [loading, setLoading] = useState(true);
@@ -40,6 +47,8 @@ export default function App() {
     category: "Otros", occurred_on: new Date().toISOString().slice(0, 10),
     scope: "personal" as "personal" | "shared"
   });
+  const [pendingCount, setPendingCount] = useState(0);
+  const [online, setOnline] = useState(navigator.onLine);
 
   useEffect(() => {
     if (!supabase) { setLoading(false); return; }
@@ -58,18 +67,60 @@ export default function App() {
     else { setProfile(null); setTransactions([]); setHousehold(null); }
   }, [session]);
 
+  useEffect(() => {
+    const updateConnection = () => setOnline(navigator.onLine);
+    window.addEventListener("online", updateConnection);
+    window.addEventListener("offline", updateConnection);
+    return () => {
+      window.removeEventListener("online", updateConnection);
+      window.removeEventListener("offline", updateConnection);
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!session?.user || !supabase || !online) return;
+    syncPendingTransactions();
+  }, [session, online]);
+
+  async function syncPendingTransactions() {
+    if (!supabase) return;
+    const pending = await getPendingTransactions();
+    setPendingCount(pending.length);
+    for (const operation of pending) {
+      const key = String(operation.idempotencyKey);
+      const payload = operation.payload as Record<string, unknown>;
+      const { error } = await supabase.from("transactions").upsert(payload, { onConflict: "owner_id,idempotency_key" });
+      if (error) return;
+      await removePendingTransaction(key);
+    }
+    const remaining = await getPendingTransactions();
+    setPendingCount(remaining.length);
+    if (pending.length > 0 && remaining.length === 0) {
+      setMessage("Operaciones pendientes sincronizadas.");
+      await loadData();
+    }
+  }
+
   async function loadData() {
     if (!supabase || !session?.user) return;
-    const [p, t, h] = await Promise.all([
+    const [p, t, h, b, g, d] = await Promise.all([
       supabase.from("profiles").select("id,display_name").eq("id", session.user.id).maybeSingle(),
       supabase.from("transactions").select("*").order("occurred_on", { ascending: false }).limit(100),
-      supabase.from("household_members").select("household:households(id,name,invite_code)").limit(1).maybeSingle()
+      supabase.from("household_members").select("household:households(id,name,invite_code)").limit(1).maybeSingle(),
+      supabase.from("budgets").select("*").order("month", { ascending: false }),
+      supabase.from("savings_goals").select("*").order("created_at", { ascending: false }),
+      supabase.from("debt_accounts").select("*").order("due_date", { ascending: true })
     ]);
     if (p.data) setProfile(p.data);
     if (t.data) setTransactions(t.data as Tx[]);
+    setBudgets((b.data ?? []) as Budget[]);
+    setGoals((g.data ?? []) as Goal[]);
+    setDebts((d.data ?? []) as Debt[]);
     if (h.data?.household) setHousehold(h.data.household);
     else setHousehold(null);
-    if (p.error || t.error) setMessage(p.error?.message || t.error?.message || "");
+    if (p.error || t.error || b.error || g.error || d.error) {
+      setMessage(p.error?.message || t.error?.message || b.error?.message || g.error?.message || d.error?.message || "");
+    }
   }
 
   async function authenticate(e: FormEvent) {
@@ -95,13 +146,23 @@ export default function App() {
     if (!form.title.trim() || !Number.isFinite(amount) || amount <= 0) {
       setMessage("Ingresá una descripción y un valor mayor que cero."); return;
     }
+    const key = crypto.randomUUID();
     const payload: any = {
       title: form.title.trim(), amount, type: form.type, category: form.category,
       occurred_on: form.occurred_on, scope: form.scope,
       owner_id: session.user.id,
-      household_id: form.scope === "shared" ? household?.id : null
+      household_id: form.scope === "shared" ? household?.id : null,
+      idempotency_key: key
     };
-    const { error } = await supabase.from("transactions").insert(payload);
+    if (!navigator.onLine) {
+      await queueTransaction({ idempotencyKey: key, payload });
+      setPendingCount((count) => count + 1);
+      setShowForm(false);
+      setForm({ ...form, title: "", amount: "" });
+      setMessage("Movimiento guardado localmente. Pendiente de sincronización.");
+      return;
+    }
+    const { error } = await supabase.from("transactions").upsert(payload, { onConflict: "owner_id,idempotency_key" });
     if (error) setMessage(error.message);
     else {
       setShowForm(false); setForm({ ...form, title: "", amount: "" });
@@ -124,6 +185,61 @@ export default function App() {
     const { error } = await supabase.rpc("join_household", { p_invite_code: inviteCode.trim().toUpperCase() });
     setMessage(error ? error.message : "Te uniste al espacio compartido.");
     if (!error) { setInviteCode(""); await loadData(); }
+  }
+
+  async function addBudget(e: FormEvent<HTMLFormElement>) {
+    e.preventDefault();
+    if (!supabase || !session?.user) return;
+    const data = new FormData(e.currentTarget);
+    const amount = Number(data.get("amount"));
+    const category = String(data.get("category") || "").trim();
+    if (!category || !Number.isFinite(amount) || amount < 0) return;
+    const scope = String(data.get("scope") || "personal") as "personal" | "shared";
+    const { error } = await supabase.from("budgets").upsert({
+      owner_id: session.user.id,
+      household_id: scope === "shared" ? household?.id : null,
+      scope, category, amount,
+      month: String(data.get("month"))
+    }, { onConflict: "owner_id,household_id,scope,category,month" });
+    setMessage(error ? error.message : "Presupuesto guardado.");
+    if (!error) { e.currentTarget.reset(); await loadData(); }
+  }
+
+  async function addGoal(e: FormEvent<HTMLFormElement>) {
+    e.preventDefault();
+    if (!supabase || !session?.user) return;
+    const data = new FormData(e.currentTarget);
+    const targetAmount = Number(data.get("targetAmount"));
+    const name = String(data.get("name") || "").trim();
+    if (!name || !Number.isFinite(targetAmount) || targetAmount <= 0) return;
+    const scope = String(data.get("scope") || "personal") as "personal" | "shared";
+    const { error } = await supabase.from("savings_goals").insert({
+      owner_id: session.user.id,
+      household_id: scope === "shared" ? household?.id : null,
+      scope, name, target_amount: targetAmount,
+      target_date: String(data.get("targetDate") || "") || null
+    });
+    setMessage(error ? error.message : "Meta de ahorro creada.");
+    if (!error) { e.currentTarget.reset(); await loadData(); }
+  }
+
+  async function addDebt(e: FormEvent<HTMLFormElement>) {
+    e.preventDefault();
+    if (!supabase || !session?.user) return;
+    const data = new FormData(e.currentTarget);
+    const balance = Number(data.get("balance"));
+    const creditor = String(data.get("creditor") || "").trim();
+    if (!creditor || !Number.isFinite(balance) || balance < 0) return;
+    const scope = String(data.get("scope") || "personal") as "personal" | "shared";
+    const { error } = await supabase.from("debt_accounts").insert({
+      owner_id: session.user.id,
+      household_id: scope === "shared" ? household?.id : null,
+      scope, creditor, original_amount: balance, balance,
+      interest_rate: Number(data.get("interest") || 0),
+      due_date: String(data.get("dueDate") || "") || null
+    });
+    setMessage(error ? error.message : "Deuda registrada.");
+    if (!error) { e.currentTarget.reset(); await loadData(); }
   }
 
   const filtered = useMemo(() => transactions.filter(t => scope === "all" || t.scope === scope), [transactions, scope]);
@@ -160,7 +276,10 @@ export default function App() {
         <div className="workspace-label">ESPACIO PERSONAL</div>
         <nav>
           <NavButton icon={<LayoutDashboard/>} label="Dashboard" active={view === "dashboard"} onClick={() => {setView("dashboard");setMobileNav(false)}}/>
-          <NavButton icon={<Receipt/>} label="Movimientos" active={view === "transactions"} onClick={() => {setView("transactions");setMobileNav(false)}}/>
+          <NavButton icon={<Receipt/>} label="Movimientos" active={view === "transactions"} onClick={() => {setView("transactions");setMobileNav(false)}}/> 
+          <NavButton icon={<PiggyBank/>} label="Presupuestos" active={view === "budgets"} onClick={() => {setView("budgets");setMobileNav(false)}}/>
+          <NavButton icon={<TrendingUp/>} label="Metas de ahorro" active={view === "goals"} onClick={() => {setView("goals");setMobileNav(false)}}/> 
+          <NavButton icon={<CalendarDays/>} label="Deudas" active={view === "debts"} onClick={() => {setView("debts");setMobileNav(false)}}/>
           <NavButton icon={<Users/>} label="Espacio compartido" active={view === "household"} onClick={() => {setView("household");setMobileNav(false)}}/>
         </nav>
         <div className="sidebar-bottom">
@@ -174,7 +293,7 @@ export default function App() {
       <main className="main-area">
         <header className="topbar">
           <button className="icon-btn mobile-menu" onClick={() => setMobileNav(true)}><Menu/></button>
-          <div><span className="eyebrow">CONTROL FINANCIERO PERSONAL</span><h1>{view === "dashboard" ? "Resumen general" : view === "transactions" ? "Movimientos" : "Espacio compartido"}</h1></div>
+          <div><span className="eyebrow">CONTROL FINANCIERO PERSONAL</span><h1>{view === "dashboard" ? "Resumen general" : view === "transactions" ? "Movimientos" : view === "budgets" ? "Presupuestos" : view === "goals" ? "Metas de ahorro" : view === "debts" ? "Deudas" : "Espacio compartido"}</h1><small className={`sync-status ${online ? "online" : "offline"}`}>{online ? "Conectado" : "Sin conexión"}{pendingCount > 0 ? ` · ${pendingCount} pendiente${pendingCount === 1 ? "" : "s"}` : ""}</small></div>
           <button className="primary-btn top-add" onClick={() => setShowForm(true)}><Plus size={17}/> Nuevo movimiento</button>
         </header>
 
@@ -226,6 +345,54 @@ export default function App() {
             <form onSubmit={joinHousehold} className="mini-form"><h3>Unirme a un espacio</h3><label>Código de invitación<input value={inviteCode} onChange={e=>setInviteCode(e.target.value)} placeholder="Ingresá el código" required/></label><button className="secondary-btn">Unirme</button></form>
           </div>}
         </section>}
+
+        {view === "budgets" && <section className="panel full-panel">
+          <div className="panel-heading"><div><span className="eyebrow">PLAN MENSUAL</span><h2>Presupuestos</h2></div></div>
+          <form className="mini-form inline-form" onSubmit={addBudget}>
+            <label>Categoría<input name="category" placeholder="Alimentación" required /></label>
+            <label>Mes<input name="month" type="month" defaultValue={currentMonth} required /></label>
+            <label>Límite COP<input name="amount" type="number" min="0" step="1" required /></label>
+            <label>Ámbito<select name="scope"><option value="personal">Personal</option><option value="shared" disabled={!household}>Compartido</option></select></label>
+            <button className="primary-btn">Guardar presupuesto</button>
+          </form>
+          {!budgets.length ? <div className="empty-state"><PiggyBank/><strong>Aún no hay presupuestos</strong><span>Creá límites mensuales por categoría.</span></div> :
+          <div className="card-grid">{budgets.filter(b => scope === "all" || b.scope === scope).map(b => {
+            const spent = monthly.filter(t => t.type === "expense" && t.category === b.category).reduce((sum,t) => sum + Number(t.amount),0);
+            const percent = b.amount > 0 ? Math.min(100, spent / Number(b.amount) * 100) : 100;
+            return <article className="metric-card" key={b.id}><div className="card-top"><strong>{b.category}</strong><span>{b.month}</span></div><strong>{money(Number(b.amount))}</strong><div className="progress-line"><span style={{width:`${percent}%`, background: percent >= 100 ? "#f18b83" : undefined}} /></div><small>{money(spent)} utilizado · {Math.round(percent)}%</small></article>;
+          })}</div>}
+        </section>}
+
+        {view === "goals" && <section className="panel full-panel">
+          <div className="panel-heading"><div><span className="eyebrow">AHORROS</span><h2>Metas</h2></div></div>
+          <form className="mini-form inline-form" onSubmit={addGoal}>
+            <label>Nombre<input name="name" placeholder="Viaje, emergencia..." required /></label>
+            <label>Meta COP<input name="targetAmount" type="number" min="1" step="1" required /></label>
+            <label>Fecha objetivo<input name="targetDate" type="date" /></label>
+            <label>Ámbito<select name="scope"><option value="personal">Personal</option><option value="shared" disabled={!household}>Compartida</option></select></label>
+            <button className="primary-btn">Crear meta</button>
+          </form>
+          {!goals.length ? <div className="empty-state"><TrendingUp/><strong>Aún no tienes metas</strong><span>Define un objetivo y registra cuánto llevas ahorrado.</span></div> :
+          <div className="card-grid">{goals.filter(g => scope === "all" || g.scope === scope).map(g => {
+            const percent = Math.min(100, Number(g.saved_amount) / Number(g.target_amount) * 100);
+            return <article className="metric-card" key={g.id}><div className="card-top"><strong>{g.name}</strong><span>{g.scope === "shared" ? "Compartida" : "Personal"}</span></div><strong>{money(Number(g.saved_amount))}</strong><small>de {money(Number(g.target_amount))}</small><div className="progress-line"><span style={{width:`${percent}%`}} /></div><small>{Math.round(percent)}% completado</small></article>;
+          })}</div>}
+        </section>}
+
+        {view === "debts" && <section className="panel full-panel">
+          <div className="panel-heading"><div><span className="eyebrow">OBLIGACIONES</span><h2>Deudas</h2></div></div>
+          <form className="mini-form inline-form" onSubmit={addDebt}>
+            <label>Acreedor<input name="creditor" placeholder="Banco, persona..." required /></label>
+            <label>Saldo COP<input name="balance" type="number" min="0" step="1" required /></label>
+            <label>Interés %<input name="interest" type="number" min="0" step="0.001" defaultValue="0" /></label>
+            <label>Vencimiento<input name="dueDate" type="date" /></label>
+            <label>Ámbito<select name="scope"><option value="personal">Personal</option><option value="shared" disabled={!household}>Compartida</option></select></label>
+            <button className="primary-btn">Registrar deuda</button>
+          </form>
+          {!debts.length ? <div className="empty-state"><CalendarDays/><strong>No hay deudas registradas</strong><span>Agrega acreedores y fechas de vencimiento.</span></div> :
+          <div className="card-grid">{debts.filter(d => scope === "all" || d.scope === scope).map(d => <article className="metric-card" key={d.id}><div className="card-top"><strong>{d.creditor}</strong><span>{d.scope === "shared" ? "Compartida" : "Personal"}</span></div><strong>{money(Number(d.balance))}</strong><small>Original: {money(Number(d.original_amount))}</small><small>Interés: {d.interest_rate ?? 0}% · Vence: {d.due_date ? new Date(d.due_date+"T12:00:00").toLocaleDateString("es-CO") : "Sin fecha"}</small></article>)}</div>}
+        </section>}
+
       </main>
 
       {showForm && <div className="modal-backdrop" onMouseDown={e => {if(e.target === e.currentTarget)setShowForm(false)}}>
@@ -253,4 +420,4 @@ function TransactionList({items}:{items:Tx[]}) {
 function AuthScreen({mode,setMode,email,setEmail,password,setPassword,name,setName,onSubmit,message}:any) {
   return <div className="auth-layout"><div className="auth-decoration"><div className="brand light"><div className="brand-mark"><Wallet/></div><span>mi<span className="brand-accent">finanzas</span></span></div><div className="auth-hero"><span className="eyebrow">TUS FINANZAS, BAJO CONTROL</span><h1>Entendé tu dinero.<br/><em>Decidí mejor.</em></h1><p>Un solo lugar para organizar tus ingresos, gastos y metas personales o compartidas.</p><div className="auth-points"><span><UserRound/> Perfiles independientes</span><span><Users/> Finanzas compartidas</span><span><CalendarDays/> Historial organizado</span></div></div><div className="auth-foot">MI FINANZAS · CONTROL PERSONAL</div></div><div className="auth-form-wrap"><form className="auth-form" onSubmit={onSubmit}><span className="eyebrow">{mode==="login"?"BIENVENIDO DE NUEVO":"EMPEZÁ A ORGANIZARTE"}</span><h2>{mode==="login"?"Iniciar sesión":"Crear tu cuenta"}</h2><p>{mode==="login"?"Ingresá para consultar tus finanzas.":"Creá tu cuenta personal para empezar."}</p>{mode==="register"&&<label>Nombre<input value={name} onChange={e=>setName(e.target.value)} placeholder="Tu nombre" required/></label>}<label>Correo electrónico<input type="email" value={email} onChange={e=>setEmail(e.target.value)} placeholder="correo@ejemplo.com" required/></label><label>Contraseña<input type="password" minLength={8} value={password} onChange={e=>setPassword(e.target.value)} placeholder="Mínimo 8 caracteres" required/></label>{message&&<div className="notice">{message}</div>}<button className="primary-btn auth-submit">{mode==="login"?"Entrar":"Crear cuenta"}</button><div className="auth-toggle">{mode==="login"?"¿Todavía no tenés cuenta?":"¿Ya tenés cuenta?"} <button type="button" onClick={()=>setMode(mode==="login"?"register":"login")}>{mode==="login"?"Registrate":"Iniciá sesión"}</button></div></form></div></div>;
 }
-function SetupScreen(){return <div className="setup-screen"><div className="setup-card"><div className="brand"><div className="brand-mark"><Wallet/></div><span>mi<span className="brand-accent">finanzas</span></span></div><h1>Conectemos tu base de datos</h1><p>El proyecto está preparado. Para iniciar sesión y guardar movimientos, configurá Supabase.</p><ol><li>Creá un proyecto en Supabase.</li><li>Ejecutá el archivo <code>supabase/schema.sql</code> en SQL Editor.</li><li>Copiá <code>.env.example</code> como <code>.env</code> y completá URL y clave anon.</li><li>Ejecutá <code>npm install</code> y <code>npm run dev</code>.</li></ol><p className="muted">No pongás nunca la clave service_role en el frontend.</p></div></div>}
+function SetupScreen(){return <div className="setup-screen"><div className="setup-card"><div className="brand"><div className="brand-mark"><Wallet/></div><span>mi<span className="brand-accent">finanzas</span></span></div><h1>Conectemos tu base de datos</h1><p>La URL o la clave de Supabase todavía tienen valores de ejemplo. Reemplazalos por los datos reales del proyecto para habilitar el inicio de sesión y la creación de cuentas.</p><ol><li>Creá un proyecto en Supabase.</li><li>Ejecutá el archivo <code>supabase/schema.sql</code> en SQL Editor.</li><li>En <code>.env</code>, completá <code>VITE_SUPABASE_URL</code> y <code>VITE_SUPABASE_ANON_KEY</code> con Project URL y la clave pública anon o publishable.</li><li>Reiniciá el servidor con <code>npm run dev</code>.</li></ol><p className="muted">No pongás nunca la clave service_role en el frontend.</p></div></div>}

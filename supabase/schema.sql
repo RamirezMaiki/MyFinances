@@ -1,4 +1,4 @@
--- MI FINANZAS - esquema inicial
+-- MI FINANZAS - esquema inicial actualizado
 -- Ejecutar completo en Supabase > SQL Editor.
 -- La clave service_role NUNCA debe utilizarse en el navegador.
 
@@ -88,34 +88,137 @@ begin
 end;
 $$;
 
--- El segundo usuario se une usando el código que le compartieron.
-create or replace function public.join_household(p_invite_code text)
-returns void
-language plpgsql
-security definer
-set search_path = ''
-as $$
-declare target_id uuid;
-begin
-  if auth.uid() is null then raise exception 'Debés iniciar sesión.'; end if;
-  if exists (select 1 from public.household_members hm where hm.user_id = auth.uid()) then
-    raise exception 'Ya pertenecés a un espacio compartido.';
-  end if;
-  select h.id into target_id from public.households h
-  where h.invite_code = upper(trim(p_invite_code));
-  if target_id is null then raise exception 'Código de invitación inválido.'; end if;
-  if (select count(*) from public.household_members hm where hm.household_id=target_id) >= 2 then
-    raise exception 'Este espacio ya tiene el máximo de dos integrantes.';
-  end if;
-  insert into public.household_members(household_id,user_id,role)
-  values(target_id,auth.uid(),'member');
-end;
-$$;
+-- Extensiones de módulos financieros
+alter table public.transactions add column if not exists idempotency_key uuid;
+create unique index if not exists transactions_owner_idempotency_idx
+  on public.transactions(owner_id, idempotency_key)
+  where idempotency_key is not null;
 
+create table if not exists public.accounts (
+  id uuid primary key default gen_random_uuid(),
+  owner_id uuid not null references auth.users(id) on delete cascade,
+  household_id uuid references public.households(id) on delete cascade,
+  scope text not null check (scope in ('personal','shared')),
+  name text not null check (length(trim(name)) between 1 and 80),
+  type text not null check (type in ('cash','bank','debit','credit')),
+  balance numeric(14,2) not null default 0,
+  created_at timestamptz not null default now(),
+  constraint accounts_scope_household_check check (
+    (scope = 'personal' and household_id is null)
+    or (scope = 'shared' and household_id is not null)
+  )
+);
+
+create table if not exists public.categories (
+  id uuid primary key default gen_random_uuid(),
+  owner_id uuid references auth.users(id) on delete cascade,
+  household_id uuid references public.households(id) on delete cascade,
+  name text not null check (length(trim(name)) between 1 and 60),
+  kind text not null check (kind in ('income','expense')),
+  scope text not null check (scope in ('personal','shared')),
+  created_at timestamptz not null default now(),
+  unique(owner_id, household_id, name, kind, scope)
+);
+
+create table if not exists public.budgets (
+  id uuid primary key default gen_random_uuid(),
+  owner_id uuid not null references auth.users(id) on delete cascade,
+  household_id uuid references public.households(id) on delete cascade,
+  scope text not null check (scope in ('personal','shared')),
+  category text not null,
+  month text not null check (month ~ '^\d{4}-\d{2}$'),
+  amount numeric(14,2) not null check (amount >= 0),
+  created_at timestamptz not null default now(),
+  unique(owner_id, household_id, scope, category, month),
+  constraint budgets_scope_household_check check (
+    (scope = 'personal' and household_id is null)
+    or (scope = 'shared' and household_id is not null)
+  )
+);
+
+create table if not exists public.savings_goals (
+  id uuid primary key default gen_random_uuid(),
+  owner_id uuid not null references auth.users(id) on delete cascade,
+  household_id uuid references public.households(id) on delete cascade,
+  scope text not null check (scope in ('personal','shared')),
+  name text not null check (length(trim(name)) between 1 and 80),
+  target_amount numeric(14,2) not null check (target_amount > 0),
+  saved_amount numeric(14,2) not null default 0 check (saved_amount >= 0),
+  target_date date,
+  created_at timestamptz not null default now(),
+  constraint goals_scope_household_check check (
+    (scope = 'personal' and household_id is null)
+    or (scope = 'shared' and household_id is not null)
+  )
+);
+
+create table if not exists public.credit_cards (
+  id uuid primary key default gen_random_uuid(),
+  owner_id uuid not null references auth.users(id) on delete cascade,
+  household_id uuid references public.households(id) on delete cascade,
+  scope text not null check (scope in ('personal','shared')),
+  name text not null,
+  credit_limit numeric(14,2) not null check (credit_limit >= 0),
+  used_balance numeric(14,2) not null default 0 check (used_balance >= 0),
+  cut_day smallint check (cut_day between 1 and 31),
+  due_day smallint check (due_day between 1 and 31),
+  created_at timestamptz not null default now()
+);
+
+create table if not exists public.debt_accounts (
+  id uuid primary key default gen_random_uuid(),
+  owner_id uuid not null references auth.users(id) on delete cascade,
+  household_id uuid references public.households(id) on delete cascade,
+  scope text not null check (scope in ('personal','shared')),
+  creditor text not null,
+  original_amount numeric(14,2) not null check (original_amount >= 0),
+  balance numeric(14,2) not null check (balance >= 0),
+  interest_rate numeric(6,3) default 0,
+  due_date date,
+  created_at timestamptz not null default now()
+);
+
+create table if not exists public.recurring_items (
+  id uuid primary key default gen_random_uuid(),
+  owner_id uuid not null references auth.users(id) on delete cascade,
+  household_id uuid references public.households(id) on delete cascade,
+  scope text not null check (scope in ('personal','shared')),
+  type text not null check (type in ('income','expense')),
+  title text not null,
+  amount numeric(14,2) not null check (amount > 0),
+  category text not null,
+  next_date date not null,
+  frequency text not null check (frequency in ('weekly','monthly','yearly')),
+  active boolean not null default true,
+  created_at timestamptz not null default now()
+);
+
+create table if not exists public.household_invites (
+  id uuid primary key default gen_random_uuid(),
+  household_id uuid not null references public.households(id) on delete cascade,
+  code_hash text not null,
+  created_by uuid not null references auth.users(id) on delete cascade,
+  expires_at timestamptz not null,
+  used_at timestamptz,
+  revoked_at timestamptz,
+  created_at timestamptz not null default now()
+);
+
+create index if not exists household_invites_lookup_idx on public.household_invites(household_id, expires_at);
+
+-- Activar RLS en TODAS las tablas
 alter table public.profiles enable row level security;
 alter table public.households enable row level security;
 alter table public.household_members enable row level security;
 alter table public.transactions enable row level security;
+alter table public.accounts enable row level security;
+alter table public.categories enable row level security;
+alter table public.budgets enable row level security;
+alter table public.savings_goals enable row level security;
+alter table public.credit_cards enable row level security;
+alter table public.debt_accounts enable row level security;
+alter table public.recurring_items enable row level security;
+alter table public.household_invites enable row level security;
 
 -- Cada usuario solo puede leer/editar su propio perfil.
 drop policy if exists "profile select own" on public.profiles;
@@ -203,10 +306,104 @@ using (
   ))
 );
 
+-- Invites are private: only household owners can create or see them.
+drop policy if exists "owners manage household invites" on public.household_invites;
+create policy "owners manage household invites" on public.household_invites for all to authenticated
+using (exists (
+  select 1 from public.household_members hm
+  where hm.household_id = household_invites.household_id
+    and hm.user_id = auth.uid() and hm.role = 'owner'
+))
+with check (exists (
+  select 1 from public.household_members hm
+  where hm.household_id = household_invites.household_id
+    and hm.user_id = auth.uid() and hm.role = 'owner'
+));
+
+-- Políticas genéricas para las tablas de módulos
+do $$
+declare t text;
+begin
+  foreach t in array array['accounts','budgets','savings_goals','credit_cards','debt_accounts','recurring_items','categories'] loop
+    execute format('drop policy if exists "%s read scoped" on public.%I', t, t);
+    execute format($p$create policy "%1$s read scoped" on public.%1$I for select to authenticated using (
+      (scope = 'personal' and owner_id = auth.uid()) or
+      (scope = 'shared' and exists (select 1 from public.household_members hm where hm.household_id = %1$I.household_id and hm.user_id = auth.uid()))
+    )$p$, t);
+
+    execute format('drop policy if exists "%s insert scoped" on public.%I', t, t);
+    execute format($p$create policy "%1$s insert scoped" on public.%1$I for insert to authenticated with check (
+      (scope = 'personal' and owner_id = auth.uid() and household_id is null) or
+      (scope = 'shared' and owner_id = auth.uid() and exists (select 1 from public.household_members hm where hm.household_id = %1$I.household_id and hm.user_id = auth.uid()))
+    )$p$, t);
+
+    execute format('drop policy if exists "%s update scoped" on public.%I', t, t);
+    execute format($p$create policy "%1$s update scoped" on public.%1$I for update to authenticated using (
+      (scope = 'personal' and owner_id = auth.uid()) or
+      (scope = 'shared' and owner_id = auth.uid())
+    ) with check (
+      (scope = 'personal' and owner_id = auth.uid() and household_id is null) or
+      (scope = 'shared' and owner_id = auth.uid() and exists (select 1 from public.household_members hm where hm.household_id = %1$I.household_id and hm.user_id = auth.uid()))
+    )$p$, t);
+
+    execute format('drop policy if exists "%s delete scoped" on public.%I', t, t);
+    execute format($p$create policy "%1$s delete scoped" on public.%1$I for delete to authenticated using (owner_id = auth.uid())$p$, t);
+  end loop;
+end $$;
+
+-- Reemplaza el código permanente por un código firmado por hash y de uso único.
+create or replace function public.join_household(p_invite_code text)
+returns void
+language plpgsql
+security definer
+set search_path = ''
+set row_security = off
+as $$
+declare
+  target_invite public.household_invites%rowtype;
+  code_value text;
+begin
+  if auth.uid() is null then raise exception 'Debés iniciar sesión.'; end if;
+  code_value := upper(trim(coalesce(p_invite_code,'')));
+  if length(code_value) < 8 then raise exception 'Código de invitación inválido.'; end if;
+  if exists (select 1 from public.household_members hm where hm.user_id = auth.uid()) then
+    raise exception 'Ya pertenecés a un espacio compartido.';
+  end if;
+  select i.* into target_invite
+  from public.household_invites i
+  where i.code_hash = encode(digest(code_value, 'sha256'), 'hex')
+    and i.used_at is null and i.revoked_at is null
+    and i.expires_at > now()
+  limit 1
+  for update;
+  if target_invite.id is null then raise exception 'Código de invitación inválido, revocado o vencido.'; end if;
+  if (select count(*) from public.household_members hm where hm.household_id=target_invite.household_id) >= 2 then
+    raise exception 'Este espacio ya tiene el máximo de dos integrantes.';
+  end if;
+  insert into public.household_members(household_id,user_id,role)
+  values(target_invite.household_id,auth.uid(),'member');
+  update public.household_invites set used_at=now() where id=target_invite.id;
+end;
+$$;
+
+revoke all on function public.join_household(text) from public;
+grant execute on function public.join_household(text) to authenticated;
+
+-- Permisos de acceso para usuarios autenticados
 grant usage on schema public to authenticated;
 grant select, update on public.profiles to authenticated;
 grant select on public.households to authenticated;
 grant select on public.household_members to authenticated;
 grant select, insert, update, delete on public.transactions to authenticated;
+grant select, insert, update, delete on public.accounts to authenticated;
+grant select, insert, update, delete on public.categories to authenticated;
+grant select, insert, update, delete on public.budgets to authenticated;
+grant select, insert, update, delete on public.savings_goals to authenticated;
+grant select, insert, update, delete on public.credit_cards to authenticated;
+grant select, insert, update, delete on public.debt_accounts to authenticated;
+grant select, insert, update, delete on public.recurring_items to authenticated;
+grant select, insert, update, delete on public.household_invites to authenticated;
 grant execute on function public.create_household(text) to authenticated;
-grant execute on function public.join_household(text) to authenticated;
+
+-- Refrescar caché de esquema de PostgREST
+notify pgrst, 'reload schema';
