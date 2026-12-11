@@ -14,6 +14,8 @@ const SESSION_TIMEOUT_MS = 10 * 60 * 1000;
 const SESSION_WARNING_MS = 3 * 60 * 1000;
 const SESSION_EXPIRY_STORAGE_PREFIX = "session_expires_at:";
 const THEME_STORAGE_KEY = "mi-finanzas-theme";
+const expenseCategories = ["Alimentación", "Transporte", "Vivienda", "Servicios", "Salud", "Educación", "Entretenimiento", "Compras personales", "Deudas", "Otros"];
+const incomeCategories = ["Sueldo", "Ingreso extra", "Bonificación", "Negocio", "Otros"];
 const devPassword = import.meta.env.VITE_DEV_PASSWORD || "MaiMaiDev";
 const MonthlyReport = lazy(() => import("./MonthlyReport").then(({ MonthlyReport }) => ({ default: MonthlyReport })));
 const formatAuthError = (message: string) =>
@@ -26,12 +28,18 @@ type Household = { id: string; name: string; invite_code: string; created_by: st
 type ThemeId = "dark-emerald" | "dark-midnight" | "light-minimal" | "light-warm";
 type Tx = {
   id: string; owner_id: string; title: string; amount: number; type: "income" | "expense";
-  category: string; occurred_on: string; scope: "personal" | "shared";
+  category: string; occurred_on: string; scope: "personal" | "shared"; household_id?: string | null;
 };
-type View = "dashboard" | "transactions" | "household" | "budgets" | "goals" | "debts" | "activity" | "profile" | "settings";
-type Budget = { id: string; owner_id: string; scope: "personal" | "shared"; category: string; month: string; amount: number };
+type View = "dashboard" | "transactions" | "household" | "budgets" | "goals" | "debts" | "recurring" | "activity" | "profile" | "settings";
+type Budget = { id: string; owner_id: string; scope: "personal" | "shared"; category: string; month: string; amount: number; household_id?: string | null };
 type Goal = { id: string; owner_id: string; scope: "personal" | "shared"; name: string; target_amount: number; saved_amount: number; target_date: string | null };
 type Debt = { id: string; owner_id: string; scope: "personal" | "shared"; creditor: string; original_amount: number; balance: number; interest_rate: number | null; due_date: string | null };
+type RecurringFrequency = "weekly" | "monthly" | "yearly";
+type RecurringItem = {
+  id: string; owner_id: string; household_id: string | null; scope: "personal" | "shared";
+  type: "income" | "expense"; title: string; amount: number; category: string;
+  next_date: string; frequency: RecurringFrequency; active: boolean;
+};
 type ActivityLogEntry = {
   id: number;
   entity_table: string;
@@ -41,6 +49,45 @@ type ActivityLogEntry = {
   new_data: Record<string, unknown> | null;
   created_at: string;
 };
+const recurringFrequencyLabels: Record<RecurringFrequency, string> = {
+  weekly: "Semanal",
+  monthly: "Mensual",
+  yearly: "Anual"
+};
+function localDateString(date = new Date()): string {
+  const year = date.getFullYear();
+  const month = String(date.getMonth() + 1).padStart(2, "0");
+  const day = String(date.getDate()).padStart(2, "0");
+  return `${year}-${month}-${day}`;
+}
+function nextRecurringDate(dateValue: string, frequency: RecurringFrequency): string {
+  const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(dateValue);
+  if (!match) throw new Error("La fecha programada no es válida.");
+  const year = Number(match[1]);
+  const month = Number(match[2]);
+  const day = Number(match[3]);
+  const date = new Date(Date.UTC(year, month - 1, day));
+  if (date.getUTCFullYear() !== year || date.getUTCMonth() !== month - 1 || date.getUTCDate() !== day) {
+    throw new Error("La fecha programada no es válida.");
+  }
+  if (frequency === "weekly") {
+    date.setUTCDate(date.getUTCDate() + 7);
+    return date.toISOString().slice(0, 10);
+  }
+  const nextYear = frequency === "yearly" ? year + 1 : year + Math.floor(month / 12);
+  const nextMonth = frequency === "yearly" ? month - 1 : month % 12;
+  const lastDay = new Date(Date.UTC(nextYear, nextMonth + 1, 0)).getUTCDate();
+  return new Date(Date.UTC(nextYear, nextMonth, Math.min(day, lastDay))).toISOString().slice(0, 10);
+}
+async function recurringOccurrenceKey(ownerId: string, itemId: string, occurrenceDate: string): Promise<string> {
+  const input = new TextEncoder().encode(`mi-finanzas:recurring:v1:${ownerId}:${itemId}:${occurrenceDate}`);
+  const digest = await crypto.subtle.digest("SHA-256", input);
+  const bytes = new Uint8Array(digest).slice(0, 16);
+  bytes[6] = (bytes[6] & 0x0f) | 0x80;
+  bytes[8] = (bytes[8] & 0x3f) | 0x80;
+  const hex = Array.from(bytes, byte => byte.toString(16).padStart(2, "0")).join("");
+  return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`;
+}
 const activityEntityLabels: Record<string, string> = {
   profiles: "perfil",
   households: "espacio compartido",
@@ -115,6 +162,15 @@ function activityChanges(entry: ActivityLogEntry): Array<{ label: string; value:
 const money = (n: number) => new Intl.NumberFormat("es-CO", {
   style: "currency", currency: "COP", maximumFractionDigits: 0
 }).format(n);
+function splitSharedExpense(amount: number, recorderIsCurrentUser: boolean) {
+  const total = Math.round(amount);
+  const otherMemberShare = Math.floor(total / 2);
+  const recorderShare = total - otherMemberShare;
+  return {
+    currentUserShare: recorderIsCurrentUser ? recorderShare : otherMemberShare,
+    otherMemberShare: recorderIsCurrentUser ? otherMemberShare : recorderShare
+  };
+}
 const formatCountdown = (seconds: number) =>
   `${Math.floor(seconds / 60).toString().padStart(2, "0")}:${(seconds % 60).toString().padStart(2, "0")}`;
 const themeOptions: Array<{ id: ThemeId; name: string; description: string }> = [
@@ -146,6 +202,7 @@ export default function App() {
   const [budgets, setBudgets] = useState<Budget[]>([]);
   const [goals, setGoals] = useState<Goal[]>([]);
   const [debts, setDebts] = useState<Debt[]>([]);
+  const [recurringItems, setRecurringItems] = useState<RecurringItem[]>([]);
   const [activityLogs, setActivityLogs] = useState<ActivityLogEntry[]>([]);
   const [activityLoading, setActivityLoading] = useState(false);
   const [activityError, setActivityError] = useState("");
@@ -167,6 +224,11 @@ export default function App() {
   const [editingBudget, setEditingBudget] = useState<Budget | null>(null);
   const [editingGoal, setEditingGoal] = useState<Goal | null>(null);
   const [editingDebt, setEditingDebt] = useState<Debt | null>(null);
+  const [editingRecurring, setEditingRecurring] = useState<RecurringItem | null>(null);
+  const [recurringType, setRecurringType] = useState<RecurringItem["type"]>("expense");
+  const [recurringCategory, setRecurringCategory] = useState(expenseCategories[0]);
+  const [recurringSaveBusy, setRecurringSaveBusy] = useState(false);
+  const [processingRecurringId, setProcessingRecurringId] = useState<string | null>(null);
   const [mobileNav, setMobileNav] = useState(false);
   const [sidebarExpanded, setSidebarExpanded] = useState(false);
   const [profileMenuOpen, setProfileMenuOpen] = useState(false);
@@ -489,23 +551,25 @@ export default function App() {
   async function loadData() {
     if (!supabase || !session?.user) return;
     try {
-      const [p, t, h, b, g, d] = await Promise.all([
+      const [p, t, h, b, g, d, r] = await Promise.all([
         supabase.from("profiles").select("id,display_name,phone,address").eq("id", session.user.id).maybeSingle(),
         fetchAllTransactions(supabase),
         supabase.from("household_members").select("household:households(id,name,invite_code,created_by)").limit(1).maybeSingle(),
         supabase.from("budgets").select("*").order("month", { ascending: false }),
         supabase.from("savings_goals").select("*").order("created_at", { ascending: false }),
-        supabase.from("debt_accounts").select("*").order("due_date", { ascending: true })
+        supabase.from("debt_accounts").select("*").order("due_date", { ascending: true }),
+        supabase.from("recurring_items").select("*").order("next_date", { ascending: true })
       ]);
       if (p.data) setProfile(p.data);
       setTransactions(t);
       setBudgets((b.data ?? []) as Budget[]);
       setGoals((g.data ?? []) as Goal[]);
       setDebts((d.data ?? []) as Debt[]);
+      setRecurringItems((r.data ?? []) as RecurringItem[]);
       const relatedHousehold = h.data?.household;
       setHousehold(Array.isArray(relatedHousehold) ? relatedHousehold[0] ?? null : relatedHousehold ?? null);
-      if (p.error || h.error || b.error || g.error || d.error) {
-        setMessage(p.error?.message || h.error?.message || b.error?.message || g.error?.message || d.error?.message || "");
+      if (p.error || h.error || b.error || g.error || d.error || r.error) {
+        setMessage(p.error?.message || h.error?.message || b.error?.message || g.error?.message || d.error?.message || r.error?.message || "");
       }
     } catch (error) {
       setMessage(error instanceof Error ? error.message : "No se pudieron cargar los datos de la cuenta.");
@@ -851,6 +915,161 @@ export default function App() {
     else { setMessage("Presupuesto eliminado."); await loadData(); }
   }
 
+  async function saveRecurringItem(e: FormEvent<HTMLFormElement>) {
+    e.preventDefault();
+    if (!supabase || !session?.user) return;
+    if (!online) {
+      setMessage("Conectate a internet para guardar movimientos recurrentes.");
+      return;
+    }
+    const formElement = e.currentTarget;
+    const data = new FormData(formElement);
+    const title = String(data.get("title") || "").trim();
+    const amount = Number(data.get("amount"));
+    const category = String(data.get("category") || "").trim();
+    const nextDate = String(data.get("nextDate") || "");
+    const typeValue = String(data.get("type") || "");
+    const frequencyValue = String(data.get("frequency") || "");
+    const scopeValue = String(data.get("scope") || "");
+    if (!title || !category || !nextDate || !Number.isFinite(amount) || amount <= 0) {
+      setMessage("Completa la descripción, categoría, fecha y un valor mayor que cero.");
+      return;
+    }
+    if (typeValue !== "income" && typeValue !== "expense") {
+      setMessage("Selecciona un tipo de movimiento válido.");
+      return;
+    }
+    if (frequencyValue !== "weekly" && frequencyValue !== "monthly" && frequencyValue !== "yearly") {
+      setMessage("Selecciona una frecuencia válida.");
+      return;
+    }
+    if (scopeValue !== "personal" && scopeValue !== "shared") {
+      setMessage("Selecciona un ámbito válido.");
+      return;
+    }
+    if (scopeValue === "shared" && !household?.id) {
+      setMessage("Primero crea o únete a un espacio compartido.");
+      return;
+    }
+    const fields = {
+      household_id: scopeValue === "shared" ? household?.id || null : null,
+      scope: scopeValue,
+      type: typeValue,
+      title,
+      amount,
+      category,
+      next_date: nextDate,
+      frequency: frequencyValue,
+      active: String(data.get("active")) === "true"
+    };
+    setRecurringSaveBusy(true);
+    try {
+      if (editingRecurring) {
+        const { data: updated, error } = await supabase.from("recurring_items").update(fields)
+          .eq("id", editingRecurring.id).eq("owner_id", session.user.id).select("id").single();
+        if (error || !updated) {
+          setMessage(error?.message || "No se pudo encontrar el movimiento recurrente para actualizarlo.");
+          return;
+        }
+        setMessage("Movimiento recurrente actualizado.");
+      } else {
+        const { error } = await supabase.from("recurring_items").insert({
+          owner_id: session.user.id,
+          ...fields
+        });
+        if (error) {
+          setMessage(error.message);
+          return;
+        }
+        setMessage("Movimiento recurrente guardado.");
+      }
+      formElement.reset();
+      setEditingRecurring(null);
+      setRecurringType("expense");
+      setRecurringCategory(expenseCategories[0]);
+      await loadData();
+    } catch (error) {
+      setMessage(error instanceof Error ? error.message : "No se pudo guardar el movimiento recurrente.");
+    } finally {
+      setRecurringSaveBusy(false);
+    }
+  }
+
+  function editRecurringItem(item: RecurringItem) {
+    setEditingRecurring(item);
+    setRecurringType(item.type);
+    setRecurringCategory(item.category);
+  }
+
+  async function deleteRecurringItem(item: RecurringItem) {
+    if (!supabase || !session?.user || !online) {
+      setMessage("Conectate a internet para eliminar movimientos recurrentes.");
+      return;
+    }
+    if (!window.confirm(`¿Eliminar "${item.title}" de los movimientos recurrentes? Esta acción no se puede deshacer.`)) return;
+    const { data, error } = await supabase.from("recurring_items").delete()
+      .eq("id", item.id).eq("owner_id", session.user.id).select("id").single();
+    if (error || !data) setMessage(error?.message || "No se pudo encontrar el movimiento recurrente para eliminarlo.");
+    else {
+      setMessage("Movimiento recurrente eliminado.");
+      await loadData();
+    }
+  }
+
+  async function recordRecurringItem(item: RecurringItem) {
+    if (!supabase || !session?.user || !online || processingRecurringId) {
+      if (!online) setMessage("Conectate a internet para registrar el movimiento recurrente.");
+      return;
+    }
+    if (!item.active || item.next_date > localDateString()) {
+      setMessage("Este movimiento recurrente todavía no está pendiente.");
+      return;
+    }
+    if (item.owner_id !== session.user.id) {
+      setMessage("Solo quien creó esta recurrencia puede registrarla.");
+      return;
+    }
+    setProcessingRecurringId(item.id);
+    try {
+      const nextDate = nextRecurringDate(item.next_date, item.frequency);
+      const occurrenceKey = await recurringOccurrenceKey(session.user.id, item.id, item.next_date);
+      const { error: transactionError } = await supabase.from("transactions").upsert({
+        owner_id: session.user.id,
+        idempotency_key: occurrenceKey,
+        title: item.title,
+        amount: Number(item.amount),
+        type: item.type,
+        category: item.category,
+        occurred_on: item.next_date,
+        scope: item.scope,
+        household_id: item.scope === "shared" ? item.household_id : null
+      }, { onConflict: "owner_id,idempotency_key" });
+      if (transactionError) {
+        setMessage(transactionError.message);
+        return;
+      }
+      const { data: updated, error: updateError } = await supabase.from("recurring_items")
+        .update({ next_date: nextDate })
+        .eq("id", item.id)
+        .eq("owner_id", session.user.id)
+        .eq("next_date", item.next_date)
+        .select("id")
+        .maybeSingle();
+      if (updateError || !updated) {
+        const detail = updateError ? ` Detalle: ${updateError.message}` : "";
+        setMessage(`El movimiento quedó registrado, pero no se pudo avanzar su próxima fecha. Recarga antes de volver a intentarlo.${detail}`);
+        await loadData();
+        return;
+      }
+      setMessage(`Movimiento registrado. Próxima fecha: ${new Date(`${nextDate}T12:00:00`).toLocaleDateString("es-CO")}.`);
+      await loadData();
+    } catch (error) {
+      setMessage(error instanceof Error ? error.message : "No se pudo registrar el movimiento recurrente.");
+    } finally {
+      setProcessingRecurringId(null);
+    }
+  }
+
   async function addGoal(e: FormEvent<HTMLFormElement>) {
     e.preventDefault();
     if (!supabase || !session?.user) return;
@@ -959,12 +1178,47 @@ export default function App() {
   const filtered = useMemo(() => transactions.filter(t => scope === "all" || t.scope === scope), [transactions, scope]);
   const currentMonth = new Date().toISOString().slice(0, 7);
   const transactionCategories = useMemo(() => {
-    const defaults = form.type === "income"
-      ? ["Sueldo", "Ingreso extra", "Bonificación", "Negocio", "Otros"]
-      : ["Alimentación", "Transporte", "Vivienda", "Servicios", "Salud", "Educación", "Entretenimiento", "Compras personales", "Deudas", "Otros"];
-    return defaults.includes(form.category) ? defaults : [form.category, ...defaults];
-  }, [form.category, form.type]);
+    const defaults = form.type === "income" ? incomeCategories : expenseCategories;
+    const usedCategories = transactions.filter(t => t.type === form.type).map(t => t.category);
+    const budgetedCategories = form.type === "expense" ? budgets.map(b => b.category) : [];
+    const recurringCategories = recurringItems.filter(item => item.type === form.type).map(item => item.category);
+    const categories = [...new Set([...defaults, ...usedCategories, ...budgetedCategories, ...recurringCategories])];
+    return categories.includes(form.category) ? categories : [form.category, ...categories];
+  }, [budgets, form.category, form.type, recurringItems, transactions]);
+  const budgetCategories = useMemo(() => {
+    const usedExpenseCategories = transactions.filter(t => t.type === "expense").map(t => t.category);
+    const previouslyBudgetedCategories = budgets.map(b => b.category);
+    const recurringExpenseCategories = recurringItems.filter(item => item.type === "expense").map(item => item.category);
+    const categories = [...new Set([...expenseCategories, ...usedExpenseCategories, ...previouslyBudgetedCategories, ...recurringExpenseCategories])];
+    return editingBudget && !categories.includes(editingBudget.category)
+      ? [editingBudget.category, ...categories]
+      : categories;
+  }, [budgets, editingBudget, recurringItems, transactions]);
+  const recurringCategoryOptions = useMemo(() => {
+    const defaults = recurringType === "expense" ? expenseCategories : incomeCategories;
+    const usedTransactionCategories = transactions.filter(item => item.type === recurringType).map(item => item.category);
+    const usedRecurringCategories = recurringItems.filter(item => item.type === recurringType).map(item => item.category);
+    const usedBudgetCategories = recurringType === "expense" ? budgets.map(item => item.category) : [];
+    return [...new Set([...defaults, ...usedTransactionCategories, ...usedRecurringCategories, ...usedBudgetCategories])];
+  }, [budgets, recurringItems, recurringType, transactions]);
   const monthly = filtered.filter(t => t.occurred_on.slice(0, 7) === currentMonth);
+  const householdSharedExpenses = household
+    ? transactions.filter(t => t.scope === "shared" && t.type === "expense" && t.household_id === household.id)
+    : [];
+  const currentMonthSharedExpenses = householdSharedExpenses.filter(t => t.occurred_on.slice(0, 7) === currentMonth);
+  const currentMonthSharedExpenseShares = currentMonthSharedExpenses.reduce((totals, transaction) => {
+    const shares = splitSharedExpense(Number(transaction.amount), transaction.owner_id === session?.user?.id);
+    return {
+      total: totals.total + shares.currentUserShare + shares.otherMemberShare,
+      currentUser: totals.currentUser + shares.currentUserShare,
+      otherMember: totals.otherMember + shares.otherMemberShare
+    };
+  }, { total: 0, currentUser: 0, otherMember: 0 });
+  const todayDate = localDateString();
+  const visibleRecurringItems = recurringItems.filter(item => scope === "all" || item.scope === scope);
+  const dueRecurringItems = visibleRecurringItems.filter(item =>
+    item.active && item.owner_id === session?.user?.id && item.next_date <= todayDate
+  );
   const income = monthly.filter(t => t.type === "income").reduce((s, t) => s + Number(t.amount), 0);
   const expenses = monthly.filter(t => t.type === "expense").reduce((s, t) => s + Number(t.amount), 0);
   const balance = income - expenses;
@@ -1026,6 +1280,7 @@ export default function App() {
           <NavButton icon={<PiggyBank/>} label="Presupuestos" active={view === "budgets"} onClick={() => {setView("budgets");setMobileNav(false)}}/>
           <NavButton icon={<TrendingUp/>} label="Metas de ahorro" active={view === "goals"} onClick={() => {setView("goals");setMobileNav(false)}}/> 
           <NavButton icon={<CalendarDays/>} label="Deudas" active={view === "debts"} onClick={() => {setView("debts");setMobileNav(false)}}/>
+          <NavButton icon={<RefreshCw/>} label="Recurrentes" active={view === "recurring"} onClick={() => {setView("recurring");setMobileNav(false)}}/>
           <NavButton icon={<Users/>} label="Espacio compartido" active={view === "household"} onClick={() => {setView("household");setMobileNav(false)}}/>
           {session?.user && <NavButton icon={<History/>} label="Historial" active={view === "activity"} onClick={() => {setView("activity");setMobileNav(false)}}/>}
         </nav>
@@ -1075,14 +1330,14 @@ export default function App() {
           <button className="icon-btn mobile-menu" onClick={() => setMobileNav(true)}><Menu/></button>
           <div>
             <span className="eyebrow">CONTROL FINANCIERO PERSONAL</span>
-            <h1>{view === "dashboard" ? "Resumen general" : view === "transactions" ? "Movimientos" : view === "budgets" ? "Presupuestos" : view === "goals" ? "Metas de ahorro" : view === "debts" ? "Deudas" : view === "activity" ? "Historial de actividad" : view === "profile" ? "Mi perfil" : view === "settings" ? "Configuración" : "Espacio compartido"}</h1>
+            <h1>{view === "dashboard" ? "Resumen general" : view === "transactions" ? "Movimientos" : view === "budgets" ? "Presupuestos" : view === "goals" ? "Metas de ahorro" : view === "debts" ? "Deudas" : view === "recurring" ? "Movimientos recurrentes" : view === "activity" ? "Historial de actividad" : view === "profile" ? "Mi perfil" : view === "settings" ? "Configuración" : "Espacio compartido"}</h1>
             <small className={`sync-status ${devMode && !session ? "offline" : online ? "online" : "offline"}`}>
               {devMode && !session ? "Sin sesión Supabase" : online ? "Conectado" : "Sin conexión"}
               {session && pendingCount > 0 ? ` · ${pendingCount} pendiente${pendingCount === 1 ? "" : "s"}` : ""}
             </small>
           </div>
           {devMode && <span className="dev-mode-badge">MODO DEV</span>}
-          {canWrite && !["activity", "profile", "household", "settings"].includes(view) && <button className="primary-btn top-add" onClick={() => {setEditingTransaction(null);setForm({...form,title:"",amount:""});setShowForm(true)}}><Plus size={17}/> Nuevo movimiento</button>}
+          {canWrite && !["activity", "profile", "household", "settings", "recurring"].includes(view) && <button className="primary-btn top-add" onClick={() => {setEditingTransaction(null);setForm({...form,title:"",amount:""});setShowForm(true)}}><Plus size={17}/> Nuevo movimiento</button>}
         </header>
 
         {devMode && <div className="notice dev-mode-notice" role="status">
@@ -1093,6 +1348,10 @@ export default function App() {
         {sessionWarning && sessionRemaining !== null && <div className="notice session-timeout-warning" role="alert">
           <span>Tu sesión se cerrará automáticamente en {formatCountdown(sessionRemaining)}. Presiona el temporizador junto a tu perfil para renovarla.</span>
           <button type="button" onClick={renewSessionTimer}>Renovar</button>
+        </div>}
+        {dueRecurringItems.length > 0 && view !== "recurring" && <div className="notice recurring-reminder" role="status">
+          <span>Hay {dueRecurringItems.length} movimiento{dueRecurringItems.length === 1 ? "" : "s"} recurrente{dueRecurringItems.length === 1 ? "" : "s"} pendiente{dueRecurringItems.length === 1 ? "" : "s"} por confirmar.</span>
+          <button type="button" className="recurring-reminder-link" onClick={() => setView("recurring")}>Revisar</button>
         </div>}
 
         {view !== "household" && view !== "activity" && view !== "profile" && view !== "settings" && <div className="scope-tabs">
@@ -1198,6 +1457,19 @@ export default function App() {
             <form onSubmit={createHousehold} className="mini-form"><h3>Crear espacio</h3><label>Nombre del espacio<input name="householdName" placeholder="Ej. Finanzas de casa" required/></label><button className="primary-btn">Crear espacio compartido</button></form>
             <form onSubmit={joinHousehold} className="mini-form"><h3>Unirme a un espacio</h3><label>Código de invitación<input value={inviteCode} onChange={e=>setInviteCode(e.target.value)} placeholder="Ingresá el código" required/></label><button className="secondary-btn">Unirme</button></form>
           </div>}
+          {household && <>
+            <div className="panel-heading shared-expenses-heading">
+              <div><span className="eyebrow">REPARTO 50/50</span><h2>Gastos compartidos</h2></div>
+              <button type="button" className="text-btn" onClick={() => {setScope("shared");setView("transactions")}}>Ver todos</button>
+            </div>
+            <p className="muted">Cada gasto se divide entre los dos integrantes. Si queda un peso impar, se asigna a quien registró el gasto.</p>
+            <div className="shared-expense-summary">
+              <div><small>Gasto compartido este mes</small><strong>{money(currentMonthSharedExpenseShares.total)}</strong></div>
+              <div><small>Tu parte</small><strong>{money(currentMonthSharedExpenseShares.currentUser)}</strong></div>
+              <div><small>Parte del otro integrante</small><strong>{money(currentMonthSharedExpenseShares.otherMember)}</strong></div>
+            </div>
+            <TransactionList items={householdSharedExpenses.slice(0, 8)} userId={session?.user?.id} canManage={canManage} onEdit={editTransaction} onDelete={deleteTransaction}/>
+          </>}
         </section>}
 
         {view === "activity" && <section className="panel full-panel">
@@ -1222,10 +1494,67 @@ export default function App() {
             })}</ol>}
         </section>}
 
+        {view === "recurring" && <section className="panel full-panel">
+          <div className="panel-heading"><div><span className="eyebrow">RECORDATORIOS</span><h2>Movimientos recurrentes</h2></div><RefreshCw className="section-icon"/></div>
+          <p className="muted">Programa gastos o ingresos y confirma cada movimiento cuando llegue su fecha. La siguiente fecha avanzará al confirmarlo.</p>
+          {canWrite && <form key={editingRecurring?.id || "new-recurring"} className="mini-form inline-form" onSubmit={saveRecurringItem}>
+            <label>Descripción<input name="title" defaultValue={editingRecurring?.title || ""} placeholder="Arriendo, internet..." required /></label>
+            <label>Tipo<select name="type" value={recurringType} onChange={event => {
+              const nextType = event.target.value;
+              if (nextType === "income" || nextType === "expense") {
+                setRecurringType(nextType);
+                setRecurringCategory(nextType === "expense" ? expenseCategories[0] : incomeCategories[0]);
+              }
+            }}><option value="expense">Gasto</option><option value="income">Ingreso</option></select></label>
+            <label>Valor COP<input name="amount" type="number" min="1" step="1" defaultValue={editingRecurring?.amount ?? ""} required /></label>
+            <label>Categoría<select name="category" value={recurringCategory} onChange={event => setRecurringCategory(event.target.value)} required>
+              {recurringCategoryOptions.map(category => <option key={category} value={category}>{category}</option>)}
+            </select></label>
+            <label>Próxima fecha<input name="nextDate" type="date" defaultValue={editingRecurring?.next_date || todayDate} required /></label>
+            <label>Frecuencia<select name="frequency" defaultValue={editingRecurring?.frequency || "monthly"}>
+              <option value="weekly">Semanal</option><option value="monthly">Mensual</option><option value="yearly">Anual</option>
+            </select></label>
+            <label>Ámbito<select name="scope" defaultValue={editingRecurring?.scope || "personal"}>
+              <option value="personal">Personal</option><option value="shared" disabled={!household}>Compartido</option>
+            </select></label>
+            <label>Estado<select name="active" defaultValue={editingRecurring?.active === false ? "false" : "true"}>
+              <option value="true">Activo</option><option value="false">Pausado</option>
+            </select></label>
+            <button className="primary-btn" disabled={recurringSaveBusy}>{recurringSaveBusy ? "Guardando…" : editingRecurring ? "Guardar cambios" : "Crear recordatorio"}</button>
+            {editingRecurring && <button type="button" className="secondary-btn" disabled={recurringSaveBusy} onClick={() => {
+              setEditingRecurring(null);
+              setRecurringType("expense");
+              setRecurringCategory(expenseCategories[0]);
+            }}>Cancelar edición</button>}
+          </form>}
+          {!visibleRecurringItems.length ? <div className="empty-state"><RefreshCw/><strong>No hay movimientos recurrentes</strong><span>Configura arriendo, servicios, suscripciones u otros movimientos frecuentes.</span></div> :
+            <div className="card-grid">{visibleRecurringItems.map(item => {
+              const due = item.active && item.next_date <= todayDate;
+              const isOwner = item.owner_id === session?.user?.id;
+              const dateStatus = due ? item.next_date === todayDate ? "Vence hoy" : "Vencido desde" : "Próxima fecha";
+              return <article className="metric-card" key={item.id}>
+                <div className="card-top"><strong>{item.title}</strong><span>{item.scope === "shared" ? "Compartido" : "Personal"}</span></div>
+                <strong>{money(Number(item.amount))}</strong>
+                <small>{item.type === "expense" ? "Gasto" : "Ingreso"} · {item.category} · {recurringFrequencyLabels[item.frequency]}</small>
+                <small className={due ? "recurring-due" : "muted"}>
+                  {item.active ? `${dateStatus}: ${new Date(`${item.next_date}T12:00:00`).toLocaleDateString("es-CO")}` : "Pausado"}
+                </small>
+                {due && isOwner && canWrite && <button type="button" className="primary-btn" disabled={!online || processingRecurringId !== null} onClick={() => {void recordRecurringItem(item)}}>
+                  {processingRecurringId === item.id ? "Registrando…" : item.type === "expense" ? "Confirmar pago" : "Confirmar ingreso"}
+                </button>}
+                {due && !isOwner && <small>Solo quien creó esta recurrencia puede confirmarla.</small>}
+                {canManage && isOwner && processingRecurringId !== item.id && <RecordActions onEdit={() => editRecurringItem(item)} onDelete={() => {void deleteRecurringItem(item)}}/>}
+              </article>;
+            })}</div>}
+        </section>}
+
         {view === "budgets" && <section className="panel full-panel">
           <div className="panel-heading"><div><span className="eyebrow">PLAN MENSUAL</span><h2>Presupuestos</h2></div></div>
           {canWrite && <form key={editingBudget?.id || "new-budget"} className="mini-form inline-form" onSubmit={addBudget}>
-            <label>Categoría<input name="category" defaultValue={editingBudget?.category || ""} placeholder="Alimentación" required /></label>
+            <label>Categoría<select name="category" defaultValue={editingBudget?.category || ""} required>
+              <option value="" disabled>Selecciona una categoría</option>
+              {budgetCategories.map(category => <option key={category} value={category}>{category}</option>)}
+            </select></label>
             <label>Mes<input name="month" type="month" defaultValue={editingBudget?.month || currentMonth} required /></label>
             <label>Límite COP<input name="amount" type="number" min="0" step="1" defaultValue={editingBudget?.amount ?? ""} required /></label>
             <label>Ámbito<select name="scope" defaultValue={editingBudget?.scope || "personal"}><option value="personal">Personal</option><option value="shared" disabled={!household}>Compartido</option></select></label>
@@ -1234,9 +1563,36 @@ export default function App() {
           </form>}
           {!budgets.length ? <div className="empty-state"><PiggyBank/><strong>Aún no hay presupuestos</strong><span>Creá límites mensuales por categoría.</span></div> :
           <div className="card-grid">{budgets.filter(b => scope === "all" || b.scope === scope).map(b => {
-            const spent = monthly.filter(t => t.type === "expense" && t.category === b.category).reduce((sum,t) => sum + Number(t.amount),0);
-            const percent = b.amount > 0 ? Math.min(100, spent / Number(b.amount) * 100) : 100;
-            return <article className="metric-card" key={b.id}><div className="card-top"><strong>{b.category}</strong><span>{b.month}</span></div><strong>{money(Number(b.amount))}</strong><div className="progress-line"><span style={{width:`${percent}%`, background: percent >= 100 ? "#f18b83" : undefined}} /></div><small>{money(spent)} utilizado · {Math.round(percent)}%</small>{canManage && b.owner_id === session?.user?.id && <RecordActions onEdit={() => setEditingBudget(b)} onDelete={() => deleteBudget(b)}/>}</article>;
+            const budgetAmount = Number(b.amount);
+            const spent = transactions.filter(t =>
+              t.type === "expense" &&
+              t.category === b.category &&
+              t.occurred_on.slice(0, 7) === b.month &&
+              t.scope === b.scope &&
+              (b.scope !== "shared" || (b.household_id != null && t.household_id === b.household_id))
+            ).reduce((sum, t) => sum + Number(t.amount), 0);
+            const percent = budgetAmount > 0 ? spent / budgetAmount * 100 : 0;
+            const progressPercent = budgetAmount > 0 ? Math.min(100, percent) : spent > 0 ? 100 : 0;
+            const exceeded = spent > budgetAmount;
+            const reachedLimit = budgetAmount > 0 && spent === budgetAmount;
+            const approachingLimit = budgetAmount > 0 && !exceeded && !reachedLimit && percent >= 80;
+            const statusClass = exceeded || reachedLimit ? "exceeded" : approachingLimit ? "warning" : "";
+            const remaining = Math.max(0, budgetAmount - spent);
+            const statusText = exceeded
+              ? `Límite superado por ${money(spent - budgetAmount)}`
+              : reachedLimit
+                ? "Límite alcanzado; no queda saldo disponible."
+                : approachingLimit
+                  ? `Cerca del límite; quedan ${money(remaining)}`
+                  : `Disponible: ${money(remaining)}`;
+            return <article className="metric-card" key={b.id}>
+              <div className="card-top"><strong>{b.category}</strong><span>{b.month}</span></div>
+              <strong>{money(budgetAmount)}</strong>
+              <div className="progress-line budget-progress"><span className={statusClass} style={{width: `${progressPercent}%`}} /></div>
+              <small>{money(spent)} utilizado · {budgetAmount > 0 ? `${Math.round(percent)}%` : "—"}</small>
+              <small className={`budget-status${statusClass ? ` ${statusClass}` : ""}`} role={statusClass ? "status" : undefined}>{statusText}</small>
+              {canManage && b.owner_id === session?.user?.id && <RecordActions onEdit={() => setEditingBudget(b)} onDelete={() => deleteBudget(b)}/>}
+            </article>;
           })}</div>}
         </section>}
 
@@ -1302,7 +1658,24 @@ function TransactionList({items,userId,canManage,onEdit,onDelete}:{
   onDelete:(transaction:Tx)=>void;
 }) {
   if (!items.length) return <div className="empty-state"><div className="empty-icon"><Receipt/></div><strong>Aún no hay movimientos</strong><span>Cuando registres ingresos o gastos, aparecerán aquí.</span></div>;
-  return <div className="transaction-list">{items.map(t=><div className="transaction-row" key={t.id}><div className={`transaction-icon ${t.type}`}>{t.type==="income"?<ArrowDownLeft/>:<ArrowUpRight/>}</div><div className="transaction-info"><strong>{t.title}</strong><span>{t.category} · {new Date(t.occurred_on+"T12:00:00").toLocaleDateString("es-CO")} · {t.scope==="shared"?"Compartido":"Personal"}</span></div><strong className={`transaction-amount ${t.type}`}>{t.type==="income"?"+":"−"}{money(Number(t.amount))}</strong>{canManage && t.owner_id === userId && <RecordActions onEdit={() => onEdit(t)} onDelete={() => onDelete(t)}/>}</div>)}</div>;
+  return <div className="transaction-list">{items.map(transaction => {
+    const sharedExpense = transaction.scope === "shared" && transaction.type === "expense";
+    const recordedByCurrentUser = transaction.owner_id === userId;
+    const shares = sharedExpense
+      ? splitSharedExpense(Number(transaction.amount), recordedByCurrentUser)
+      : null;
+    return <div className="transaction-row" key={transaction.id}>
+      <div className={`transaction-icon ${transaction.type}`}>{transaction.type === "income" ? <ArrowDownLeft/> : <ArrowUpRight/>}</div>
+      <div className="transaction-info">
+        <strong>{transaction.title}</strong>
+        <span>{transaction.category} · {new Date(`${transaction.occurred_on}T12:00:00`).toLocaleDateString("es-CO")} · {transaction.scope === "shared" ? "Compartido" : "Personal"}</span>
+        {sharedExpense && <span className="shared-expense-detail">Registró: {recordedByCurrentUser ? "Tú" : "Otro integrante"}</span>}
+        {shares && <span className="shared-expense-detail">Tu parte: {money(shares.currentUserShare)} · Parte del otro integrante: {money(shares.otherMemberShare)}</span>}
+      </div>
+      <strong className={`transaction-amount ${transaction.type}`}>{transaction.type === "income" ? "+" : "−"}{money(Number(transaction.amount))}</strong>
+      {canManage && transaction.owner_id === userId && <RecordActions onEdit={() => onEdit(transaction)} onDelete={() => onDelete(transaction)}/>}
+    </div>;
+  })}</div>;
 }
 function RecordActions({onEdit,onDelete}: {onEdit:()=>void;onDelete:()=>void}) {
   return <div className="record-actions">

@@ -8,6 +8,7 @@ Aplicación web adaptable (React + TypeScript + Vite) para registrar ingresos y 
 - Movimientos personales o compartidos, resumen e informe mensual.
 - Cola offline para movimientos pendientes de sincronización.
 - Presupuestos, metas de ahorro y deudas.
+- Movimientos recurrentes semanales, mensuales o anuales con recordatorios; al confirmar un vencimiento se registra el movimiento y avanza la próxima fecha.
 - Espacio compartido para dos integrantes.
 - Perfil editable con teléfono y dirección, y recuperación de contraseña por correo.
 - Barra lateral plegable para ampliar el espacio de trabajo.
@@ -76,5 +77,5 @@ Supabase aplica límites al envío de correos de confirmación; la aplicación n
 ## Pendiente
 
 - Validar autenticación, confirmación de correo y permisos con cuentas de prueba.
-- Completar interfaces para tarjetas, cuentas y movimientos recurrentes.
+- Completar interfaces para tarjetas y cuentas.
 - Revisar despliegue y configuración de la PWA.

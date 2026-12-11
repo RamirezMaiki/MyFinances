@@ -409,6 +409,47 @@ body {
   background: var(--accent);
 }
 
+.budget-progress span.warning {
+  background: var(--chart-2);
+}
+
+.budget-progress span.exceeded {
+  background: var(--red);
+}
+
+.budget-status {
+  margin: 0;
+  color: var(--muted);
+}
+
+.budget-status.warning {
+  color: var(--chart-2);
+}
+
+.budget-status.exceeded {
+  color: var(--red);
+  font-weight: 700;
+}
+
+.recurring-due {
+  color: var(--red) !important;
+  font-weight: 700;
+}
+
+.recurring-reminder {
+  align-items: center;
+  gap: 12px;
+}
+
+.notice .recurring-reminder-link {
+  border: 0;
+  padding: 0;
+  color: var(--accent-strong);
+  font-size: 11px;
+  font-weight: 700;
+  white-space: nowrap;
+}
+
 .progress-caption strong,
 .profile-copy strong,
 .panel-heading h2,
@@ -417,6 +458,42 @@ body {
 .household-name,
 .profile-security h3 {
   color: var(--text);
+}
+
+.shared-expenses-heading {
+  margin-top: 26px;
+}
+
+.shared-expense-summary {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 180px), 1fr));
+  gap: 10px;
+  margin: 16px 0 20px;
+}
+
+.shared-expense-summary > div {
+  display: grid;
+  gap: 6px;
+  min-width: 0;
+  padding: 13px;
+  background: var(--panel2);
+  border: 1px solid var(--line);
+  border-radius: 10px;
+}
+
+.shared-expense-summary small {
+  color: var(--muted);
+  font-size: 10px;
+  line-height: 1.5;
+}
+
+.shared-expense-summary strong {
+  color: var(--text);
+  font: 700 16px Manrope, sans-serif;
+}
+
+.shared-expense-detail {
+  white-space: normal;
 }
 
 .tip-box,
