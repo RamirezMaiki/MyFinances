@@ -11,6 +11,7 @@ Aplicación web adaptable (React + TypeScript + Vite) para registrar ingresos y 
 - Espacio compartido para dos integrantes.
 - Usuarios autenticados pueden crear, editar y eliminar sus propios registros en los módulos disponibles.
 - Historial de actividad: registra altas, modificaciones y eliminaciones de datos de la cuenta autenticada.
+- Cierre automático tras 10 minutos de sesión, con cuenta regresiva junto al perfil, opción para renovarla y aviso cuando quedan 3 minutos.
 - Modo Dev: permite ver el sistema sin sesión Supabase y, después de iniciar sesión, gestionar registros propios.
 - Políticas RLS para proteger el acceso a los datos.
 
@@ -60,6 +61,7 @@ Supabase aplica límites al envío de correos de confirmación; la aplicación n
 - La aplicación utiliza únicamente la clave pública de Supabase en el navegador.
 - Las políticas RLS de PostgreSQL controlan el acceso a los datos.
 - El historial se escribe mediante triggers de base de datos; cada usuario solo puede consultar sus propias acciones y no puede modificarlas ni borrarlas desde la aplicación.
+- El temporizador de 10 minutos cierra la sesión local del navegador; las políticas RLS de Supabase siguen siendo la protección de acceso a los datos.
 - Si ya habías ejecutado `schema.sql`, ejecutá únicamente `supabase/audit_log.sql` para activar el historial.
 - Nunca publiques `service_role` ni secretos de servidor en el frontend.
 - El código de invitación debe compartirse solo con la persona que querés incorporar.

@@ -1,14 +1,17 @@
-import { FormEvent, lazy, Suspense, useEffect, useMemo, useState } from "react";
+import { FormEvent, lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { supabase, isSupabaseConfigured } from "./lib/supabase";
 import { getPendingTransactions, queueTransaction, removePendingTransaction } from "./offline";
 import {
   Wallet, ArrowDownLeft, ArrowUpRight, Users, UserRound, Plus,
   LogOut, LayoutDashboard, Receipt, PiggyBank, CalendarDays,
-  Menu, X, TrendingUp, Eye, EyeOff, Copy, Check, Pencil, Trash2, History
+  Menu, X, TrendingUp, Eye, EyeOff, Copy, Check, Pencil, Trash2, History, RefreshCw
 } from "lucide-react";
 import "./dev-mode.css";
 
 const DEV_MODE_STORAGE_KEY = "dev_mode_active";
+const SESSION_TIMEOUT_MS = 10 * 60 * 1000;
+const SESSION_WARNING_MS = 3 * 60 * 1000;
+const SESSION_EXPIRY_STORAGE_PREFIX = "session_expires_at:";
 const devPassword = import.meta.env.VITE_DEV_PASSWORD || "MaiMaiDev";
 const MonthlyReport = lazy(() => import("./MonthlyReport").then(({ MonthlyReport }) => ({ default: MonthlyReport })));
 const formatAuthError = (message: string) =>
@@ -106,6 +109,8 @@ function activityChanges(entry: ActivityLogEntry): Array<{ label: string; value:
 const money = (n: number) => new Intl.NumberFormat("es-CO", {
   style: "currency", currency: "COP", maximumFractionDigits: 0
 }).format(n);
+const formatCountdown = (seconds: number) =>
+  `${Math.floor(seconds / 60).toString().padStart(2, "0")}:${(seconds % 60).toString().padStart(2, "0")}`;
 
 async function fetchAllTransactions(client: NonNullable<typeof supabase>): Promise<Tx[]> {
   const pageSize = 500;
@@ -161,6 +166,10 @@ export default function App() {
   });
   const [pendingCount, setPendingCount] = useState(0);
   const [online, setOnline] = useState(navigator.onLine);
+  const [sessionExpiresAt, setSessionExpiresAt] = useState<number | null>(null);
+  const [sessionRemaining, setSessionRemaining] = useState<number | null>(null);
+  const [sessionWarning, setSessionWarning] = useState(false);
+  const timeoutSignOutStarted = useRef(false);
   const [devMode, setDevMode] = useState(() => sessionStorage.getItem(DEV_MODE_STORAGE_KEY) === "true");
   const canWrite = Boolean(supabase && session?.user);
 
@@ -176,19 +185,31 @@ export default function App() {
     setAuthError(false);
   }
 
-  async function signOut(): Promise<boolean> {
+  const signOut = useCallback(async (localOnly = false): Promise<boolean> => {
     if (!supabase) return true;
     try {
-      const { error } = await supabase.auth.signOut();
+      const { error } = await supabase.auth.signOut({ scope: localOnly ? "local" : "global" });
       if (error) {
         setMessage(error.message);
         return false;
+      }
+      if (session?.user?.id) {
+        localStorage.removeItem(`${SESSION_EXPIRY_STORAGE_PREFIX}${session.user.id}`);
       }
       return true;
     } catch (error) {
       setMessage(error instanceof Error ? error.message : "No se pudo cerrar la sesión.");
       return false;
     }
+  }, [session?.user?.id]);
+
+  function renewSessionTimer() {
+    if (!session?.user?.id) return;
+    const expiresAt = Date.now() + SESSION_TIMEOUT_MS;
+    localStorage.setItem(`${SESSION_EXPIRY_STORAGE_PREFIX}${session.user.id}`, String(expiresAt));
+    setSessionExpiresAt(expiresAt);
+    setSessionRemaining(SESSION_TIMEOUT_MS / 1000);
+    setSessionWarning(false);
   }
 
   async function exitDevMode() {
@@ -203,7 +224,14 @@ export default function App() {
   useEffect(() => {
     if (!supabase) { setLoading(false); return; }
     const client = supabase;
-    const { data: listener } = client.auth.onAuthStateChange((_event, next) => {
+    const { data: listener } = client.auth.onAuthStateChange((event, next) => {
+      if (event === "SIGNED_IN" && next?.user) {
+        const expiresAt = Date.now() + SESSION_TIMEOUT_MS;
+        localStorage.setItem(`${SESSION_EXPIRY_STORAGE_PREFIX}${next.user.id}`, String(expiresAt));
+        setSessionExpiresAt(expiresAt);
+        setSessionRemaining(SESSION_TIMEOUT_MS / 1000);
+        setSessionWarning(false);
+      }
       setSession(next);
     });
     let active = true;
@@ -225,6 +253,62 @@ export default function App() {
       listener.subscription.unsubscribe();
     };
   }, []);
+
+  useEffect(() => {
+    const userId = session?.user?.id;
+    if (!userId) {
+      setSessionExpiresAt(null);
+      setSessionRemaining(null);
+      setSessionWarning(false);
+      return;
+    }
+
+    const storageKey = `${SESSION_EXPIRY_STORAGE_PREFIX}${userId}`;
+    const storedExpiry = Number(localStorage.getItem(storageKey));
+    const expiresAt = Number.isFinite(storedExpiry) && storedExpiry > 0
+      ? storedExpiry
+      : Date.now() + SESSION_TIMEOUT_MS;
+    if (!Number.isFinite(storedExpiry) || storedExpiry <= 0) {
+      localStorage.setItem(storageKey, String(expiresAt));
+    }
+    setSessionExpiresAt(expiresAt);
+  }, [session?.user?.id]);
+
+  useEffect(() => {
+    if (!session?.user?.id || sessionExpiresAt === null) return;
+    timeoutSignOutStarted.current = false;
+    const storageKey = `${SESSION_EXPIRY_STORAGE_PREFIX}${session.user.id}`;
+
+    const updateCountdown = () => {
+      const secondsLeft = Math.max(0, Math.ceil((sessionExpiresAt - Date.now()) / 1000));
+      setSessionRemaining(secondsLeft);
+      setSessionWarning(secondsLeft > 0 && secondsLeft * 1000 <= SESSION_WARNING_MS);
+      if (secondsLeft === 0 && !timeoutSignOutStarted.current) {
+        timeoutSignOutStarted.current = true;
+        setMessage("Tu sesión se cerró automáticamente después de 10 minutos.");
+        void signOut(true);
+      }
+    };
+
+    updateCountdown();
+    const intervalId = window.setInterval(updateCountdown, 1000);
+    const syncExpiry = (event: StorageEvent) => {
+      if (event.key === storageKey && event.newValue) {
+        const expiresAt = Number(event.newValue);
+        if (Number.isFinite(expiresAt) && expiresAt > 0) setSessionExpiresAt(expiresAt);
+      }
+    };
+    const checkOnReturn = () => {
+      if (document.visibilityState === "visible") updateCountdown();
+    };
+    window.addEventListener("storage", syncExpiry);
+    document.addEventListener("visibilitychange", checkOnReturn);
+    return () => {
+      window.clearInterval(intervalId);
+      window.removeEventListener("storage", syncExpiry);
+      document.removeEventListener("visibilitychange", checkOnReturn);
+    };
+  }, [session?.user?.id, sessionExpiresAt, signOut]);
 
   useEffect(() => {
     if (session?.user) loadData();
@@ -720,6 +804,13 @@ export default function App() {
         <div className="sidebar-bottom">
           <div className="profile-mini"><div className="avatar">{(profile?.display_name || session?.user?.email || "U").slice(0,1).toUpperCase()}</div>
             <div className="profile-copy"><strong>{profile?.display_name || (devMode && !session ? "Acceso de demostración" : "Mi perfil")}</strong><span>{session?.user?.email || "Solo lectura"}</span></div>
+            {session?.user && sessionRemaining !== null && <button
+              type="button"
+              className={`session-timer${sessionWarning ? " warning" : ""}`}
+              onClick={renewSessionTimer}
+              title="Presiona para renovar la sesión por 10 minutos"
+              aria-label={`Quedan ${formatCountdown(sessionRemaining)} de sesión. Presiona para renovar por 10 minutos.`}
+            ><RefreshCw size={13}/>{formatCountdown(sessionRemaining)}</button>}
           </div>
           {devMode
             ? <button className="nav-button" onClick={exitDevMode}><LogOut size={18}/> Salir del Modo Dev</button>
@@ -747,6 +838,10 @@ export default function App() {
           {!canWrite && isSupabaseConfigured && <button className="dev-mode-login-link" onClick={() => {setAuthMode("login");setDevLoginRequested(true)}}>Iniciar sesión</button>}
         </div>}
         {message && <div className="notice" role="status">{message}<button onClick={() => setMessage("")}>×</button></div>}
+        {sessionWarning && sessionRemaining !== null && <div className="notice session-timeout-warning" role="alert">
+          <span>Tu sesión se cerrará automáticamente en {formatCountdown(sessionRemaining)}. Presiona el temporizador junto a tu perfil para renovarla.</span>
+          <button type="button" onClick={renewSessionTimer}>Renovar</button>
+        </div>}
 
         {view !== "household" && view !== "activity" && <div className="scope-tabs">
           <button className={scope === "all" ? "selected" : ""} onClick={() => setScope("all")}>Todos</button>
