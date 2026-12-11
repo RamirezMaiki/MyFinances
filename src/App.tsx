@@ -169,6 +169,8 @@ export default function App() {
   const [editingDebt, setEditingDebt] = useState<Debt | null>(null);
   const [mobileNav, setMobileNav] = useState(false);
   const [sidebarExpanded, setSidebarExpanded] = useState(false);
+  const [profileMenuOpen, setProfileMenuOpen] = useState(false);
+  const profileMenuRef = useRef<HTMLDivElement>(null);
   const [theme, setTheme] = useState<ThemeId>(() => {
     const storedTheme = localStorage.getItem(THEME_STORAGE_KEY);
     return themeOptions.find(option => option.id === storedTheme)?.id ?? "dark-emerald";
@@ -294,6 +296,28 @@ export default function App() {
     document.documentElement.dataset.theme = theme;
     localStorage.setItem(THEME_STORAGE_KEY, theme);
   }, [theme]);
+
+  useEffect(() => {
+    if (!profileMenuOpen) return;
+    const closeOnOutsideClick = (event: PointerEvent) => {
+      if (event.target instanceof Node && !profileMenuRef.current?.contains(event.target)) {
+        setProfileMenuOpen(false);
+      }
+    };
+    const closeOnEscape = (event: KeyboardEvent) => {
+      if (event.key === "Escape") setProfileMenuOpen(false);
+    };
+    document.addEventListener("pointerdown", closeOnOutsideClick);
+    document.addEventListener("keydown", closeOnEscape);
+    return () => {
+      document.removeEventListener("pointerdown", closeOnOutsideClick);
+      document.removeEventListener("keydown", closeOnEscape);
+    };
+  }, [profileMenuOpen]);
+
+  useEffect(() => {
+    if (!sidebarExpanded) setProfileMenuOpen(false);
+  }, [sidebarExpanded]);
 
   useEffect(() => {
     const userId = session?.user?.id;
@@ -1004,15 +1028,16 @@ export default function App() {
           <NavButton icon={<CalendarDays/>} label="Deudas" active={view === "debts"} onClick={() => {setView("debts");setMobileNav(false)}}/>
           <NavButton icon={<Users/>} label="Espacio compartido" active={view === "household"} onClick={() => {setView("household");setMobileNav(false)}}/>
           {session?.user && <NavButton icon={<History/>} label="Historial" active={view === "activity"} onClick={() => {setView("activity");setMobileNav(false)}}/>}
-          {session?.user && <NavButton icon={<UserRound/>} label="Mi perfil" active={view === "profile"} onClick={() => {setView("profile");setMobileNav(false)}}/>}
         </nav>
         <div className="sidebar-bottom">
-          <div className="profile-mini">
-            <button type="button" className="profile-identity" disabled={!session?.user}
-              onClick={() => {setView("profile");setMobileNav(false)}} aria-label="Abrir Mi perfil" title="Mi perfil">
-            <div className="avatar">{(profile?.display_name || session?.user?.email || "U").slice(0,1).toUpperCase()}</div>
-            <div className="profile-copy"><strong>{profile?.display_name || (devMode && !session ? "Acceso de demostración" : "Mi perfil")}</strong><span>{session?.user?.email || "Solo lectura"}</span></div>
-            </button>
+          <div className="profile-menu-anchor" ref={profileMenuRef}>
+            <div className="profile-mini">
+              <button type="button" className="profile-identity" disabled={!session?.user}
+                onClick={() => setProfileMenuOpen(open => !open)}
+                aria-label="Abrir menú de perfil" aria-haspopup="menu" aria-expanded={profileMenuOpen} title="Menú de perfil">
+                <div className="avatar">{(profile?.display_name || session?.user?.email || "U").slice(0,1).toUpperCase()}</div>
+                <div className="profile-copy"><strong>{profile?.display_name || (devMode && !session ? "Acceso de demostración" : "Mi perfil")}</strong><span>{session?.user?.email || "Solo lectura"}</span></div>
+              </button>
             {session?.user && sessionRemaining !== null && <button
               type="button"
               className={`session-timer${sessionWarning ? " warning" : ""}`}
@@ -1020,9 +1045,17 @@ export default function App() {
               title="Presiona para renovar la sesión por 10 minutos"
               aria-label={`Quedan ${formatCountdown(sessionRemaining)} de sesión. Presiona para renovar por 10 minutos.`}
             ><RefreshCw size={13}/>{formatCountdown(sessionRemaining)}</button>}
+            </div>
+            {profileMenuOpen && <div className="profile-popover" role="menu" aria-label="Menú de perfil">
+              <button type="button" className="nav-button" role="menuitem" onClick={() => {
+                setView("profile");
+                setProfileMenuOpen(false);
+                setMobileNav(false);
+              }}><UserRound size={18}/><span>Mi perfil</span></button>
+            </div>}
           </div>
           <div className="sidebar-quick-actions">
-            <NavButton icon={<Settings/>} label="Configuración" active={view === "settings"} onClick={() => {setView("settings");setMobileNav(false)}}/>
+            <NavButton icon={<Settings/>} label="Ajustes" active={view === "settings"} onClick={() => {setView("settings");setMobileNav(false)}}/>
             <button type="button" className="nav-button theme-toggle" onClick={toggleColorMode}
               aria-label={isDarkTheme ? "Cambiar a modo claro" : "Cambiar a modo oscuro"}
               title={isDarkTheme ? "Cambiar a modo claro" : "Cambiar a modo oscuro"}>
