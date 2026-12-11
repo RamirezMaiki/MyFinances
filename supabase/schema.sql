@@ -7,8 +7,13 @@ create extension if not exists pgcrypto;
 create table if not exists public.profiles (
   id uuid primary key references auth.users(id) on delete cascade,
   display_name text,
+  phone text,
+  address text,
   created_at timestamptz not null default now()
 );
+
+alter table public.profiles add column if not exists phone text;
+alter table public.profiles add column if not exists address text;
 
 create table if not exists public.households (
   id uuid primary key default gen_random_uuid(),
@@ -206,6 +211,42 @@ create table if not exists public.household_invites (
 
 create index if not exists household_invites_lookup_idx on public.household_invites(household_id, expires_at);
 
+create or replace function public.delete_empty_household(p_household_id uuid)
+returns void
+language plpgsql
+security definer
+set search_path = ''
+set row_security = off
+as $$
+begin
+  if auth.uid() is null then raise exception 'Debés iniciar sesión.'; end if;
+
+  perform 1
+  from public.households h
+  where h.id = p_household_id and h.created_by = auth.uid()
+  for update;
+  if not found then
+    raise exception 'No se encontró el espacio o no eres su propietario.';
+  end if;
+
+  if exists (select 1 from public.transactions t where t.household_id = p_household_id)
+    or exists (select 1 from public.accounts a where a.household_id = p_household_id)
+    or exists (select 1 from public.categories c where c.household_id = p_household_id)
+    or exists (select 1 from public.budgets b where b.household_id = p_household_id)
+    or exists (select 1 from public.savings_goals g where g.household_id = p_household_id)
+    or exists (select 1 from public.credit_cards cc where cc.household_id = p_household_id)
+    or exists (select 1 from public.debt_accounts d where d.household_id = p_household_id)
+    or exists (select 1 from public.recurring_items ri where ri.household_id = p_household_id) then
+    raise exception 'No se puede eliminar el espacio porque todavía tiene datos compartidos.';
+  end if;
+
+  delete from public.households h where h.id = p_household_id;
+end;
+$$;
+
+revoke all on function public.delete_empty_household(uuid) from public;
+grant execute on function public.delete_empty_household(uuid) to authenticated;
+
 -- Activar RLS en TODAS las tablas
 alter table public.profiles enable row level security;
 alter table public.households enable row level security;
@@ -230,6 +271,11 @@ create policy "profile update own" on public.profiles for update to authenticate
 drop policy if exists "household members can read household" on public.households;
 create policy "household members can read household" on public.households for select to authenticated
 using (exists (select 1 from public.household_members hm where hm.household_id = id and hm.user_id = auth.uid()));
+
+drop policy if exists "owners can update household name" on public.households;
+create policy "owners can update household name" on public.households for update to authenticated
+using (created_by = auth.uid())
+with check (created_by = auth.uid());
 
 -- Función SECURITY DEFINER para consultar membresías sin provocar
 -- recursión en la política RLS de household_members.
@@ -392,7 +438,9 @@ grant execute on function public.join_household(text) to authenticated;
 -- Permisos de acceso para usuarios autenticados
 grant usage on schema public to authenticated;
 grant select, update on public.profiles to authenticated;
+revoke insert, update, delete on public.households from authenticated;
 grant select on public.households to authenticated;
+grant update (name) on public.households to authenticated;
 grant select on public.household_members to authenticated;
 grant select, insert, update, delete on public.transactions to authenticated;
 grant select, insert, update, delete on public.accounts to authenticated;

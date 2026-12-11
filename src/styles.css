@@ -9,3 +9,33 @@
 .session-timer.warning{border-color:#9b6540;background:#3c2d20;color:#ffd18b}
 .session-timeout-warning{border-color:#9b6540;background:#3c2d20;color:#ffd18b;align-items:center;gap:12px}
 .session-timeout-warning button{font-size:11px;font-weight:700;white-space:nowrap}
+.sidebar-toggle{display:grid;margin-left:auto}
+.app-shell.sidebar-collapsed .sidebar{width:76px;padding:28px 10px}
+.app-shell.sidebar-collapsed .main-area{margin-left:76px}
+.sidebar.collapsed .brand{justify-content:center;padding:0}
+.sidebar.collapsed .brand-mark,.sidebar.collapsed .brand>span,.sidebar.collapsed .workspace-label,.sidebar.collapsed .nav-button span,.sidebar.collapsed .profile-copy,.sidebar.collapsed .session-timer{display:none}
+.sidebar.collapsed .sidebar-toggle{margin:0}
+.sidebar.collapsed .nav-button,.sidebar.collapsed .sidebar-bottom .nav-button{justify-content:center;padding:12px}
+.sidebar.collapsed .profile-mini{justify-content:center;padding:14px 0}
+.profile-identity{display:flex;align-items:center;gap:10px;flex:1;min-width:0;padding:0;text-align:left;color:inherit;background:transparent;border:0}
+.profile-identity:hover .profile-copy strong{color:var(--green)}
+.profile-details{border:1px solid var(--line);border-radius:10px;background:#1e2a22;padding:16px}
+.profile-details summary{display:flex;justify-content:space-between;align-items:center;gap:12px;cursor:pointer;font-weight:700;font-size:13px;list-style:none}
+.profile-details summary::-webkit-details-marker{display:none}
+.profile-details summary:after{content:"+";font-size:18px;color:var(--green)}
+.profile-details[open] summary:after{content:"−"}
+.profile-details summary .muted{font-size:10px;font-weight:400}
+.profile-form{margin-top:16px}
+.profile-form label>span{display:flex;align-items:center;gap:6px}
+.profile-security{display:flex;align-items:center;justify-content:space-between;gap:18px;margin-top:18px;padding:18px;border:1px solid var(--line);border-radius:10px}
+.profile-security h3,.household-name{margin:0;font:700 14px Manrope,sans-serif}
+.profile-security p{margin:6px 0 0}
+.auth-forgot{justify-self:end;padding:0;border:0;background:transparent;color:var(--green);font-size:11px}
+.auth-forgot:disabled{opacity:.6;cursor:wait}
+.household-name{margin-bottom:18px}
+.household-management{margin-top:18px;padding-top:16px;border-top:1px solid var(--line)}
+.household-actions-row{display:flex;flex-wrap:wrap;gap:9px}
+.household-actions-row .mini-form{width:100%}
+.danger-btn{color:#f3a29b;border-color:#75403c;background:#3a2524}
+.danger-btn:hover{background:#482c2b}
+@media(max-width:900px){.app-shell.sidebar-collapsed .main-area{margin-left:0}.sidebar.collapsed{width:250px;padding:28px 17px}.sidebar.collapsed .brand{justify-content:flex-start;padding:0 9px}.sidebar.collapsed .brand-mark{display:grid}.sidebar.collapsed .brand>span,.sidebar.collapsed .nav-button span{display:initial}.sidebar.collapsed .brand>span{display:inline}.sidebar.collapsed .workspace-label{display:block}.sidebar.collapsed .sidebar-toggle{display:none}.sidebar.collapsed .nav-button,.sidebar.collapsed .sidebar-bottom .nav-button{justify-content:flex-start;padding:12px}.sidebar.collapsed .profile-mini{justify-content:flex-start;padding:14px 7px}.sidebar.collapsed .profile-copy{display:grid}.sidebar.collapsed .profile-identity{flex:1}.sidebar.collapsed .session-timer{display:inline-flex}.profile-security{align-items:flex-start;flex-direction:column}}

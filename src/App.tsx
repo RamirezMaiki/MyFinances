@@ -4,7 +4,8 @@ import { getPendingTransactions, queueTransaction, removePendingTransaction } fr
 import {
   Wallet, ArrowDownLeft, ArrowUpRight, Users, UserRound, Plus,
   LogOut, LayoutDashboard, Receipt, PiggyBank, CalendarDays,
-  Menu, X, TrendingUp, Eye, EyeOff, Copy, Check, Pencil, Trash2, History, RefreshCw
+  Menu, X, TrendingUp, Eye, EyeOff, Copy, Check, Pencil, Trash2, History, RefreshCw,
+  ChevronLeft, ChevronRight, KeyRound, Phone, MapPin
 } from "lucide-react";
 import "./dev-mode.css";
 
@@ -19,12 +20,13 @@ const formatAuthError = (message: string) =>
     ? "Supabase limitó temporalmente los correos de registro. Espera antes de volver a intentarlo o configura un proveedor SMTP propio en Supabase. Si ya recibiste el correo, confirma la cuenta e inicia sesión."
     : message;
 
-type Profile = { id: string; display_name: string | null };
+type Profile = { id: string; display_name: string | null; phone: string | null; address: string | null };
+type Household = { id: string; name: string; invite_code: string; created_by: string };
 type Tx = {
   id: string; owner_id: string; title: string; amount: number; type: "income" | "expense";
   category: string; occurred_on: string; scope: "personal" | "shared";
 };
-type View = "dashboard" | "transactions" | "household" | "budgets" | "goals" | "debts" | "activity";
+type View = "dashboard" | "transactions" | "household" | "budgets" | "goals" | "debts" | "activity" | "profile";
 type Budget = { id: string; owner_id: string; scope: "personal" | "shared"; category: string; month: string; amount: number };
 type Goal = { id: string; owner_id: string; scope: "personal" | "shared"; name: string; target_amount: number; saved_amount: number; target_date: string | null };
 type Debt = { id: string; owner_id: string; scope: "personal" | "shared"; creditor: string; original_amount: number; balance: number; interest_rate: number | null; due_date: string | null };
@@ -53,6 +55,8 @@ const activityEntityLabels: Record<string, string> = {
 };
 const activityFieldLabels: Record<string, string> = {
   display_name: "Nombre",
+  phone: "Teléfono",
+  address: "Dirección",
   name: "Nombre",
   title: "Descripción",
   amount: "Valor",
@@ -145,6 +149,7 @@ export default function App() {
   const [authEmail, setAuthEmail] = useState("");
   const [authPassword, setAuthPassword] = useState("");
   const [authBusy, setAuthBusy] = useState(false);
+  const [recoveryBusy, setRecoveryBusy] = useState(false);
   const [authError, setAuthError] = useState(false);
   const [pendingConfirmationEmail, setPendingConfirmationEmail] = useState<string | null>(null);
   const [displayName, setDisplayName] = useState("");
@@ -155,10 +160,18 @@ export default function App() {
   const [editingGoal, setEditingGoal] = useState<Goal | null>(null);
   const [editingDebt, setEditingDebt] = useState<Debt | null>(null);
   const [mobileNav, setMobileNav] = useState(false);
+  const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
   const [showBalance, setShowBalance] = useState(true);
-  const [household, setHousehold] = useState<any>(null);
+  const [household, setHousehold] = useState<Household | null>(null);
+  const [editingHousehold, setEditingHousehold] = useState(false);
+  const [householdName, setHouseholdName] = useState("");
   const [inviteCode, setInviteCode] = useState("");
   const [copied, setCopied] = useState(false);
+  const [passwordRecoveryMode, setPasswordRecoveryMode] = useState(
+    () => new URLSearchParams(window.location.search).get("reset-password") === "1"
+  );
+  const [newPassword, setNewPassword] = useState("");
+  const [confirmNewPassword, setConfirmNewPassword] = useState("");
   const [form, setForm] = useState({
     title: "", amount: "", type: "expense" as "income" | "expense",
     category: "Otros", occurred_on: new Date().toISOString().slice(0, 10),
@@ -225,6 +238,7 @@ export default function App() {
     if (!supabase) { setLoading(false); return; }
     const client = supabase;
     const { data: listener } = client.auth.onAuthStateChange((event, next) => {
+      if (event === "PASSWORD_RECOVERY") setPasswordRecoveryMode(true);
       if (event === "SIGNED_IN" && next?.user) {
         const expiresAt = Date.now() + SESSION_TIMEOUT_MS;
         localStorage.setItem(`${SESSION_EXPIRY_STORAGE_PREFIX}${next.user.id}`, String(expiresAt));
@@ -425,9 +439,9 @@ export default function App() {
     if (!supabase || !session?.user) return;
     try {
       const [p, t, h, b, g, d] = await Promise.all([
-        supabase.from("profiles").select("id,display_name").eq("id", session.user.id).maybeSingle(),
+        supabase.from("profiles").select("id,display_name,phone,address").eq("id", session.user.id).maybeSingle(),
         fetchAllTransactions(supabase),
-        supabase.from("household_members").select("household:households(id,name,invite_code)").limit(1).maybeSingle(),
+        supabase.from("household_members").select("household:households(id,name,invite_code,created_by)").limit(1).maybeSingle(),
         supabase.from("budgets").select("*").order("month", { ascending: false }),
         supabase.from("savings_goals").select("*").order("created_at", { ascending: false }),
         supabase.from("debt_accounts").select("*").order("due_date", { ascending: true })
@@ -437,13 +451,108 @@ export default function App() {
       setBudgets((b.data ?? []) as Budget[]);
       setGoals((g.data ?? []) as Goal[]);
       setDebts((d.data ?? []) as Debt[]);
-      if (h.data?.household) setHousehold(h.data.household);
-      else setHousehold(null);
+      const relatedHousehold = h.data?.household;
+      setHousehold(Array.isArray(relatedHousehold) ? relatedHousehold[0] ?? null : relatedHousehold ?? null);
       if (p.error || h.error || b.error || g.error || d.error) {
         setMessage(p.error?.message || h.error?.message || b.error?.message || g.error?.message || d.error?.message || "");
       }
     } catch (error) {
       setMessage(error instanceof Error ? error.message : "No se pudieron cargar los datos de la cuenta.");
+    }
+  }
+
+  async function saveProfile(e: FormEvent<HTMLFormElement>) {
+    e.preventDefault();
+    if (!supabase || !session?.user) return;
+    const formData = new FormData(e.currentTarget);
+    const display_name = String(formData.get("display_name") || "").trim();
+    const phone = String(formData.get("phone") || "").trim();
+    const address = String(formData.get("address") || "").trim();
+    if (display_name.length < 2) {
+      setMessage("El nombre debe tener al menos 2 caracteres.");
+      return;
+    }
+
+    const { data, error } = await supabase.from("profiles")
+      .update({ display_name, phone: phone || null, address: address || null })
+      .eq("id", session.user.id)
+      .select("id,display_name,phone,address")
+      .single();
+    if (error || !data) {
+      setMessage(error?.message || "No se pudo guardar el perfil.");
+      return;
+    }
+    setProfile(data);
+    setMessage("Perfil actualizado.");
+  }
+
+  async function requestPasswordRecovery(email: string) {
+    if (!supabase) {
+      setMessage("Supabase no está configurado.");
+      setAuthError(true);
+      return;
+    }
+    const normalizedEmail = email.trim();
+    if (!normalizedEmail) {
+      setMessage("Ingresá tu correo electrónico para recibir el enlace de recuperación.");
+      setAuthError(true);
+      return;
+    }
+
+    setRecoveryBusy(true);
+    clearAuthMessage();
+    try {
+      const { error } = await supabase.auth.resetPasswordForEmail(normalizedEmail, {
+        redirectTo: `${window.location.origin}/?reset-password=1`
+      });
+      if (error) {
+        setMessage(formatAuthError(error.message));
+        setAuthError(true);
+      } else {
+        setMessage("Si el correo está registrado, recibirás un enlace para restablecer la contraseña.");
+      }
+    } catch (error) {
+      setMessage(error instanceof Error ? error.message : "No se pudo solicitar la recuperación de contraseña.");
+      setAuthError(true);
+    } finally {
+      setRecoveryBusy(false);
+    }
+  }
+
+  async function completePasswordRecovery(e: FormEvent<HTMLFormElement>) {
+    e.preventDefault();
+    if (!supabase) return;
+    if (newPassword.length < 8) {
+      setMessage("La nueva contraseña debe tener al menos 8 caracteres.");
+      setAuthError(true);
+      return;
+    }
+    if (newPassword !== confirmNewPassword) {
+      setMessage("Las contraseñas no coinciden.");
+      setAuthError(true);
+      return;
+    }
+
+    setRecoveryBusy(true);
+    clearAuthMessage();
+    try {
+      const { error } = await supabase.auth.updateUser({ password: newPassword });
+      if (error) {
+        setMessage(error.message);
+        setAuthError(true);
+        return;
+      }
+      setPasswordRecoveryMode(false);
+      setNewPassword("");
+      setConfirmNewPassword("");
+      window.history.replaceState(null, "", window.location.pathname);
+      setMessage("Contraseña actualizada correctamente.");
+      setView("profile");
+    } catch (error) {
+      setMessage(error instanceof Error ? error.message : "No se pudo actualizar la contraseña.");
+      setAuthError(true);
+    } finally {
+      setRecoveryBusy(false);
     }
   }
 
@@ -578,6 +687,56 @@ export default function App() {
     const { data, error } = await supabase.rpc("create_household", { p_name: name });
     setMessage(error ? error.message : "Espacio compartido creado. Compartí el código con tu pareja.");
     if (data) await loadData();
+  }
+
+  async function saveHouseholdName(e: FormEvent<HTMLFormElement>) {
+    e.preventDefault();
+    if (!supabase || !session?.user || !household) return;
+    const name = householdName.trim();
+    if (name.length < 2 || name.length > 80) {
+      setMessage("El nombre del espacio debe tener entre 2 y 80 caracteres.");
+      return;
+    }
+
+    try {
+      const { data, error } = await supabase.from("households")
+        .update({ name })
+        .eq("id", household.id)
+        .eq("created_by", session.user.id)
+        .select("id")
+        .maybeSingle();
+      if (error || !data) {
+        setMessage(error?.message || "No se pudo actualizar el espacio compartido.");
+        return;
+      }
+      setEditingHousehold(false);
+      setMessage("Nombre del espacio actualizado.");
+      await loadData();
+    } catch (error) {
+      setMessage(error instanceof Error ? error.message : "No se pudo actualizar el espacio compartido.");
+    }
+  }
+
+  async function deleteHousehold() {
+    if (!supabase || !session?.user || !household || !online) {
+      setMessage("Conectate a internet para eliminar el espacio.");
+      return;
+    }
+    if (!window.confirm("¿Eliminar este espacio compartido? Solo se eliminará si no tiene datos financieros compartidos.")) return;
+
+    try {
+      const { error } = await supabase.rpc("delete_empty_household", { p_household_id: household.id });
+      if (error) {
+        setMessage(error.message);
+        return;
+      }
+      setHousehold(null);
+      setEditingHousehold(false);
+      setMessage("Espacio compartido eliminado.");
+      await loadData();
+    } catch (error) {
+      setMessage(error instanceof Error ? error.message : "No se pudo eliminar el espacio compartido.");
+    }
   }
 
   async function joinHousehold(e: FormEvent) {
@@ -773,22 +932,39 @@ export default function App() {
 
   if (loading) return <div className="center-screen">Cargando Mi Finanzas…</div>;
   if (!isSupabaseConfigured && !devMode) return <SetupScreen onDevModeLogin={activateDevMode} />;
+  if (passwordRecoveryMode) return <div className="auth-layout">
+    <div className="auth-form-wrap">
+      <form className="auth-form" onSubmit={completePasswordRecovery}>
+        <span className="eyebrow">RECUPERACIÓN DE CUENTA</span>
+        <h2>Crear contraseña nueva</h2>
+        <p>Elegí una contraseña segura de al menos 8 caracteres.</p>
+        <label>Nueva contraseña<input type="password" autoComplete="new-password" minLength={8} value={newPassword} onChange={e => setNewPassword(e.target.value)} required/></label>
+        <label>Confirmar contraseña<input type="password" autoComplete="new-password" minLength={8} value={confirmNewPassword} onChange={e => setConfirmNewPassword(e.target.value)} required/></label>
+        {message && <div className={`notice${authError ? " error" : ""}`} role={authError ? "alert" : "status"}>{message}</div>}
+        <button className="primary-btn auth-submit" disabled={recoveryBusy}>{recoveryBusy ? "Actualizando…" : "Actualizar contraseña"}</button>
+      </form>
+    </div>
+  </div>;
   if (!session && devMode && devLoginRequested) return <AuthScreen mode={authMode} setMode={setAuthMode}
     email={authEmail} setEmail={setAuthEmail} password={authPassword} setPassword={setAuthPassword}
     name={displayName} setName={setDisplayName} onSubmit={authenticate} message={message} messageIsError={authError}
     authBusy={authBusy} clearMessage={clearAuthMessage} pendingConfirmationEmail={pendingConfirmationEmail}
-    onDevModeLogin={activateDevMode} devLoginRequired />;
+    onDevModeLogin={activateDevMode} onRequestPasswordRecovery={requestPasswordRecovery} recoveryBusy={recoveryBusy} devLoginRequired />;
   if (!session && !devMode) return <AuthScreen mode={authMode} setMode={setAuthMode}
     email={authEmail} setEmail={setAuthEmail} password={authPassword} setPassword={setAuthPassword}
     name={displayName} setName={setDisplayName} onSubmit={authenticate} message={message} messageIsError={authError}
     authBusy={authBusy} clearMessage={clearAuthMessage} pendingConfirmationEmail={pendingConfirmationEmail}
-    onDevModeLogin={activateDevMode} />;
+    onDevModeLogin={activateDevMode} onRequestPasswordRecovery={requestPasswordRecovery} recoveryBusy={recoveryBusy} />;
   const canManage = Boolean(canWrite && online);
 
   return (
-    <div className="app-shell">
-      <aside className={`sidebar ${mobileNav ? "open" : ""}`}>
+    <div className={`app-shell${sidebarCollapsed ? " sidebar-collapsed" : ""}`}>
+      <aside className={`sidebar ${mobileNav ? "open" : ""}${sidebarCollapsed ? " collapsed" : ""}`}>
         <div className="brand"><div className="brand-mark"><Wallet size={21}/></div><span>mi<span className="brand-accent">finanzas</span></span>
+          <button type="button" className="icon-btn sidebar-toggle" onClick={() => setSidebarCollapsed(value => !value)}
+            aria-label={sidebarCollapsed ? "Expandir menú" : "Plegar menú"} title={sidebarCollapsed ? "Expandir menú" : "Plegar menú"}>
+            {sidebarCollapsed ? <ChevronRight size={18}/> : <ChevronLeft size={18}/>}
+          </button>
           <button className="icon-btn mobile-close" onClick={() => setMobileNav(false)}><X/></button>
         </div>
         <div className="workspace-label">ESPACIO PERSONAL</div>
@@ -800,10 +976,15 @@ export default function App() {
           <NavButton icon={<CalendarDays/>} label="Deudas" active={view === "debts"} onClick={() => {setView("debts");setMobileNav(false)}}/>
           <NavButton icon={<Users/>} label="Espacio compartido" active={view === "household"} onClick={() => {setView("household");setMobileNav(false)}}/>
           {session?.user && <NavButton icon={<History/>} label="Historial" active={view === "activity"} onClick={() => {setView("activity");setMobileNav(false)}}/>}
+          {session?.user && <NavButton icon={<UserRound/>} label="Mi perfil" active={view === "profile"} onClick={() => {setView("profile");setMobileNav(false)}}/>}
         </nav>
         <div className="sidebar-bottom">
-          <div className="profile-mini"><div className="avatar">{(profile?.display_name || session?.user?.email || "U").slice(0,1).toUpperCase()}</div>
+          <div className="profile-mini">
+            <button type="button" className="profile-identity" disabled={!session?.user}
+              onClick={() => {setView("profile");setMobileNav(false)}} aria-label="Abrir Mi perfil" title="Mi perfil">
+            <div className="avatar">{(profile?.display_name || session?.user?.email || "U").slice(0,1).toUpperCase()}</div>
             <div className="profile-copy"><strong>{profile?.display_name || (devMode && !session ? "Acceso de demostración" : "Mi perfil")}</strong><span>{session?.user?.email || "Solo lectura"}</span></div>
+            </button>
             {session?.user && sessionRemaining !== null && <button
               type="button"
               className={`session-timer${sessionWarning ? " warning" : ""}`}
@@ -813,8 +994,8 @@ export default function App() {
             ><RefreshCw size={13}/>{formatCountdown(sessionRemaining)}</button>}
           </div>
           {devMode
-            ? <button className="nav-button" onClick={exitDevMode}><LogOut size={18}/> Salir del Modo Dev</button>
-            : <button className="nav-button" onClick={() => {void signOut()}}><LogOut size={18}/> Cerrar sesión</button>}
+            ? <button className="nav-button" onClick={exitDevMode}><LogOut size={18}/><span>Salir del Modo Dev</span></button>
+            : <button className="nav-button" onClick={() => {void signOut()}}><LogOut size={18}/><span>Cerrar sesión</span></button>}
         </div>
       </aside>
 
@@ -823,14 +1004,14 @@ export default function App() {
           <button className="icon-btn mobile-menu" onClick={() => setMobileNav(true)}><Menu/></button>
           <div>
             <span className="eyebrow">CONTROL FINANCIERO PERSONAL</span>
-            <h1>{view === "dashboard" ? "Resumen general" : view === "transactions" ? "Movimientos" : view === "budgets" ? "Presupuestos" : view === "goals" ? "Metas de ahorro" : view === "debts" ? "Deudas" : view === "activity" ? "Historial de actividad" : "Espacio compartido"}</h1>
+            <h1>{view === "dashboard" ? "Resumen general" : view === "transactions" ? "Movimientos" : view === "budgets" ? "Presupuestos" : view === "goals" ? "Metas de ahorro" : view === "debts" ? "Deudas" : view === "activity" ? "Historial de actividad" : view === "profile" ? "Mi perfil" : "Espacio compartido"}</h1>
             <small className={`sync-status ${devMode && !session ? "offline" : online ? "online" : "offline"}`}>
               {devMode && !session ? "Sin sesión Supabase" : online ? "Conectado" : "Sin conexión"}
               {session && pendingCount > 0 ? ` · ${pendingCount} pendiente${pendingCount === 1 ? "" : "s"}` : ""}
             </small>
           </div>
           {devMode && <span className="dev-mode-badge">MODO DEV</span>}
-          {canWrite && view !== "activity" && <button className="primary-btn top-add" onClick={() => {setEditingTransaction(null);setForm({...form,title:"",amount:""});setShowForm(true)}}><Plus size={17}/> Nuevo movimiento</button>}
+          {canWrite && !["activity", "profile", "household"].includes(view) && <button className="primary-btn top-add" onClick={() => {setEditingTransaction(null);setForm({...form,title:"",amount:""});setShowForm(true)}}><Plus size={17}/> Nuevo movimiento</button>}
         </header>
 
         {devMode && <div className="notice dev-mode-notice" role="status">
@@ -843,7 +1024,7 @@ export default function App() {
           <button type="button" onClick={renewSessionTimer}>Renovar</button>
         </div>}
 
-        {view !== "household" && view !== "activity" && <div className="scope-tabs">
+        {view !== "household" && view !== "activity" && view !== "profile" && <div className="scope-tabs">
           <button className={scope === "all" ? "selected" : ""} onClick={() => setScope("all")}>Todos</button>
           <button className={scope === "personal" ? "selected" : ""} onClick={() => setScope("personal")}>Personales</button>
           <button className={scope === "shared" ? "selected" : ""} onClick={() => setScope("shared")}>Compartidos</button>
@@ -879,13 +1060,47 @@ export default function App() {
           <TransactionList items={filtered} userId={session?.user?.id} canManage={canManage} onEdit={editTransaction} onDelete={deleteTransaction}/>
         </section>}
 
+        {view === "profile" && <section className="panel full-panel profile-panel">
+          <div className="panel-heading"><div><span className="eyebrow">CUENTA PERSONAL</span><h2>Mi perfil</h2></div><UserRound className="section-icon"/></div>
+          <details className="profile-details">
+            <summary><span>Datos importantes</span><span className="muted">Nombre, teléfono y dirección</span></summary>
+            <form className="mini-form profile-form" onSubmit={saveProfile}>
+              <label>Nombre<input name="display_name" defaultValue={profile?.display_name || ""} maxLength={80} minLength={2} required/></label>
+              <label><span><Phone size={14}/> Teléfono</span><input name="phone" type="tel" autoComplete="tel" defaultValue={profile?.phone || ""} maxLength={30} placeholder="Tu número de contacto"/></label>
+              <label><span><MapPin size={14}/> Dirección</span><input name="address" autoComplete="street-address" defaultValue={profile?.address || ""} maxLength={160} placeholder="Dirección (opcional)"/></label>
+              <label>Correo electrónico<input type="email" value={session?.user?.email || ""} readOnly/></label>
+              <button className="primary-btn" type="submit">Guardar datos</button>
+            </form>
+          </details>
+          <div className="profile-security">
+            <div><h3>Seguridad</h3><p className="muted">Te enviaremos un enlace al correo de tu cuenta para crear una contraseña nueva.</p></div>
+            <button type="button" className="secondary-btn" disabled={recoveryBusy}
+              onClick={() => {void requestPasswordRecovery(session?.user?.email || "")}}>
+              <KeyRound size={16}/>{recoveryBusy ? "Enviando…" : "Enviar enlace para cambiar contraseña"}
+            </button>
+          </div>
+        </section>}
+
         {view === "household" && <section className="panel household-panel">
           <div className="panel-heading"><div><span className="eyebrow">FINANZAS EN EQUIPO</span><h2>Espacio compartido</h2></div><Users className="section-icon"/></div>
           <p className="muted">Creá un espacio para vos y tu pareja. Los movimientos compartidos serán visibles para los integrantes; los personales seguirán siendo privados.</p>
           {!canWrite ? <div className="empty-state"><strong>Vista de solo lectura</strong><span>Iniciá sesión para gestionar el espacio compartido.</span></div> : household ? <div className="invite-card">
+            <h3 className="household-name">{household.name}</h3>
             <span className="eyebrow">CÓDIGO DE INVITACIÓN</span><div className="invite-code">{household.invite_code}</div>
             <button className="secondary-btn" onClick={() => {navigator.clipboard?.writeText(household.invite_code);setCopied(true);setTimeout(()=>setCopied(false),1600)}}>{copied ? <Check size={16}/> : <Copy size={16}/>} {copied ? "Copiado" : "Copiar código"}</button>
             <p>Enviá este código a tu pareja. Debe crear su propia cuenta y unirse desde esta misma sección.</p>
+            {household.created_by === session?.user?.id && <div className="household-management">
+              {editingHousehold ? <form className="mini-form" onSubmit={saveHouseholdName}>
+                <label>Nombre del espacio<input value={householdName} onChange={e => setHouseholdName(e.target.value)} minLength={2} maxLength={80} required/></label>
+                <div className="household-actions-row">
+                  <button className="primary-btn" type="submit">Guardar nombre</button>
+                  <button className="secondary-btn" type="button" onClick={() => setEditingHousehold(false)}>Cancelar</button>
+                </div>
+              </form> : <div className="household-actions-row">
+                <button className="secondary-btn" type="button" onClick={() => {setHouseholdName(household.name);setEditingHousehold(true)}}><Pencil size={15}/> Editar espacio</button>
+                <button className="secondary-btn danger-btn" type="button" onClick={() => {void deleteHousehold()}}><Trash2 size={15}/> Eliminar espacio</button>
+              </div>}
+            </div>}
           </div> : <div className="household-actions">
             <form onSubmit={createHousehold} className="mini-form"><h3>Crear espacio</h3><label>Nombre del espacio<input name="householdName" placeholder="Ej. Finanzas de casa" required/></label><button className="primary-btn">Crear espacio compartido</button></form>
             <form onSubmit={joinHousehold} className="mini-form"><h3>Unirme a un espacio</h3><label>Código de invitación<input value={inviteCode} onChange={e=>setInviteCode(e.target.value)} placeholder="Ingresá el código" required/></label><button className="secondary-btn">Unirme</button></form>
@@ -984,7 +1199,7 @@ export default function App() {
   );
 }
 
-function NavButton({icon,label,active,onClick}:any){return <button className={`nav-button ${active?"active":""}`} onClick={onClick}>{icon}<span>{label}</span></button>}
+function NavButton({icon,label,active,onClick}:any){return <button className={`nav-button ${active?"active":""}`} onClick={onClick} title={label} aria-label={label}>{icon}<span>{label}</span></button>}
 function SummaryCard({title,amount,icon,tone,note}:any){return <div className="summary-card"><div className="card-top"><span>{title}</span><div className={`metric-icon ${tone}`}>{icon}</div></div><strong>{amount}</strong><small>{note}</small></div>}
 function TransactionList({items,userId,canManage,onEdit,onDelete}:{
   items:Tx[];
@@ -1044,7 +1259,7 @@ function DevModeAccess({ onActivate }: { onActivate: () => void }) {
   </>;
 }
 
-function AuthScreen({mode,setMode,email,setEmail,password,setPassword,name,setName,onSubmit,message,messageIsError,authBusy,clearMessage,pendingConfirmationEmail,onDevModeLogin,devLoginRequired}:any) {
+function AuthScreen({mode,setMode,email,setEmail,password,setPassword,name,setName,onSubmit,message,messageIsError,authBusy,clearMessage,pendingConfirmationEmail,onDevModeLogin,onRequestPasswordRecovery,recoveryBusy,devLoginRequired}:any) {
   const [showPassword, setShowPassword] = useState(false);
   const waitingForConfirmation = mode === "register"
     && pendingConfirmationEmail === email.trim().toLowerCase();
@@ -1073,6 +1288,10 @@ function AuthScreen({mode,setMode,email,setEmail,password,setPassword,name,setNa
             <button type="button" className="auth-password-toggle" aria-label={showPassword ? "Ocultar contraseña" : "Mostrar contraseña"} title={showPassword ? "Ocultar contraseña" : "Mostrar contraseña"} onClick={()=>setShowPassword(value=>!value)}>{showPassword ? <EyeOff size={17}/> : <Eye size={17}/>}</button>
           </div>
         </label>
+        {mode === "login" && <button className="auth-forgot" type="button" disabled={recoveryBusy}
+          onClick={() => {void onRequestPasswordRecovery(email)}}>
+          {recoveryBusy ? "Enviando enlace…" : "¿Olvidaste tu contraseña?"}
+        </button>}
         {message&&<div className={`notice${messageIsError ? " error" : ""}`} role={messageIsError ? "alert" : "status"}>{message}</div>}
         <button className="primary-btn auth-submit" disabled={authBusy || waitingForConfirmation}>{authBusy ? "Procesando…" : waitingForConfirmation ? "Revisa tu correo" : mode==="login"?"Entrar":"Crear cuenta"}</button>
         <div className="auth-toggle">{mode==="login"?"¿Todavía no tenés cuenta?":"¿Ya tenés cuenta?"} <button type="button" disabled={authBusy} onClick={()=>{clearMessage();setMode(mode==="login"?"register":"login");}}>{mode==="login"?"Registrate":"Iniciá sesión"}</button></div>

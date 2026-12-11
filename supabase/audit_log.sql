@@ -38,17 +38,17 @@ declare
   record_key text;
 begin
   if tg_op = 'INSERT' then
-    new_row := to_jsonb(new) - array['invite_code', 'code_hash', 'idempotency_key'];
+    new_row := to_jsonb(new) - array['invite_code', 'code_hash', 'idempotency_key', 'phone', 'address'];
     source_row := to_jsonb(new);
   elsif tg_op = 'UPDATE' then
-    old_row := to_jsonb(old) - array['invite_code', 'code_hash', 'idempotency_key'];
-    new_row := to_jsonb(new) - array['invite_code', 'code_hash', 'idempotency_key'];
+    old_row := to_jsonb(old) - array['invite_code', 'code_hash', 'idempotency_key', 'phone', 'address'];
+    new_row := to_jsonb(new) - array['invite_code', 'code_hash', 'idempotency_key', 'phone', 'address'];
     source_row := to_jsonb(new);
     if old_row is not distinct from new_row then
       return new;
     end if;
   else
-    old_row := to_jsonb(old) - array['invite_code', 'code_hash', 'idempotency_key'];
+    old_row := to_jsonb(old) - array['invite_code', 'code_hash', 'idempotency_key', 'phone', 'address'];
     source_row := to_jsonb(old);
   end if;
 
