@@ -1661,6 +1661,7 @@ function TransactionList({items,userId,canManage,onEdit,onDelete}:{
   return <div className="transaction-list">{items.map(transaction => {
     const sharedExpense = transaction.scope === "shared" && transaction.type === "expense";
     const recordedByCurrentUser = transaction.owner_id === userId;
+    const registrantLabel = transaction.scope === "personal" || recordedByCurrentUser ? "Tú" : "Otro integrante";
     const shares = sharedExpense
       ? splitSharedExpense(Number(transaction.amount), recordedByCurrentUser)
       : null;
@@ -1669,7 +1670,7 @@ function TransactionList({items,userId,canManage,onEdit,onDelete}:{
       <div className="transaction-info">
         <strong>{transaction.title}</strong>
         <span>{transaction.category} · {new Date(`${transaction.occurred_on}T12:00:00`).toLocaleDateString("es-CO")} · {transaction.scope === "shared" ? "Compartido" : "Personal"}</span>
-        {sharedExpense && <span className="shared-expense-detail">Registró: {recordedByCurrentUser ? "Tú" : "Otro integrante"}</span>}
+        <span className="shared-expense-detail">Registró: {registrantLabel}</span>
         {shares && <span className="shared-expense-detail">Tu parte: {money(shares.currentUserShare)} · Parte del otro integrante: {money(shares.otherMemberShare)}</span>}
       </div>
       <strong className={`transaction-amount ${transaction.type}`}>{transaction.type === "income" ? "+" : "−"}{money(Number(transaction.amount))}</strong>
