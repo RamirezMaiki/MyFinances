@@ -41,6 +41,7 @@ create table if not exists public.transactions (
   amount numeric(14,2) not null check (amount > 0),
   category text not null default 'Otros',
   occurred_on date not null default current_date,
+  paid_by uuid references auth.users(id) on delete set null,
   notes text,
   created_at timestamptz not null default now(),
   constraint transaction_scope_household_check check (
@@ -95,6 +96,20 @@ $$;
 
 -- Extensiones de módulos financieros
 alter table public.transactions add column if not exists idempotency_key uuid;
+alter table public.transactions add column if not exists paid_by uuid references auth.users(id) on delete set null;
+do $$
+begin
+  if not exists (
+    select 1 from pg_constraint
+    where conname = 'transactions_paid_by_shared_expense_check'
+      and conrelid = 'public.transactions'::regclass
+  ) then
+    alter table public.transactions
+      add constraint transactions_paid_by_shared_expense_check
+      check (paid_by is null or (scope = 'shared' and type = 'expense'));
+  end if;
+end;
+$$;
 create unique index if not exists transactions_owner_idempotency_idx
   on public.transactions(owner_id, idempotency_key)
   where idempotency_key is not null;
@@ -314,11 +329,16 @@ using (
 drop policy if exists "insert own or shared transactions" on public.transactions;
 create policy "insert own or shared transactions" on public.transactions for insert to authenticated
 with check (
-  (scope = 'personal' and owner_id = auth.uid() and household_id is null)
+  (scope = 'personal' and owner_id = auth.uid() and household_id is null and paid_by is null)
   or
   (scope = 'shared' and owner_id = auth.uid() and exists (
     select 1 from public.household_members hm
     where hm.household_id = transactions.household_id and hm.user_id = auth.uid()
+  ) and (
+    paid_by is null or exists (
+      select 1 from public.household_members payer
+      where payer.household_id = transactions.household_id and payer.user_id = transactions.paid_by
+    )
   ))
 );
 
@@ -333,11 +353,16 @@ using (
   ))
 )
 with check (
-  (scope = 'personal' and owner_id = auth.uid() and household_id is null)
+  (scope = 'personal' and owner_id = auth.uid() and household_id is null and paid_by is null)
   or
   (scope = 'shared' and owner_id = auth.uid() and exists (
     select 1 from public.household_members hm
     where hm.household_id = transactions.household_id and hm.user_id = auth.uid()
+  ) and (
+    paid_by is null or exists (
+      select 1 from public.household_members payer
+      where payer.household_id = transactions.household_id and payer.user_id = transactions.paid_by
+    )
   ))
 );
 

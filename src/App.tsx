@@ -24,11 +24,15 @@ const formatAuthError = (message: string) =>
     : message;
 
 type Profile = { id: string; display_name: string | null; phone: string | null; address: string | null };
-type Household = { id: string; name: string; invite_code: string; created_by: string };
+type Household = {
+  id: string; name: string; invite_code: string; created_by: string;
+  members?: Array<{ user_id: string; role: "owner" | "member" }>;
+};
 type ThemeId = "dark-emerald" | "dark-midnight" | "light-minimal" | "light-warm";
 type Tx = {
   id: string; owner_id: string; title: string; amount: number; type: "income" | "expense";
-  category: string; occurred_on: string; scope: "personal" | "shared"; household_id?: string | null;
+  category: string; occurred_on: string; scope: "personal" | "shared";
+  household_id?: string | null; paid_by?: string | null;
 };
 type View = "dashboard" | "transactions" | "household" | "budgets" | "goals" | "debts" | "recurring" | "activity" | "profile" | "settings";
 type Budget = { id: string; owner_id: string; scope: "personal" | "shared"; category: string; month: string; amount: number; household_id?: string | null };
@@ -162,14 +166,23 @@ function activityChanges(entry: ActivityLogEntry): Array<{ label: string; value:
 const money = (n: number) => new Intl.NumberFormat("es-CO", {
   style: "currency", currency: "COP", maximumFractionDigits: 0
 }).format(n);
-function splitSharedExpense(amount: number, recorderIsCurrentUser: boolean) {
+function splitSharedExpense(
+  amount: number,
+  paidById: string | null | undefined,
+  currentUserId: string | undefined
+): { currentUserShare: number; otherMemberShare: number } | null {
+  if (!paidById) return null;
   const total = Math.round(amount);
-  const otherMemberShare = Math.floor(total / 2);
-  const recorderShare = total - otherMemberShare;
+  const payerShare = Math.floor(total / 2);
+  const currentUserShare = paidById === currentUserId ? payerShare : total - payerShare;
   return {
-    currentUserShare: recorderIsCurrentUser ? recorderShare : otherMemberShare,
-    otherMemberShare: recorderIsCurrentUser ? otherMemberShare : recorderShare
+    currentUserShare,
+    otherMemberShare: total - currentUserShare
   };
+}
+function householdMemberLabel(memberId: string | null | undefined, currentUserId: string | undefined): string {
+  if (!memberId) return "Sin registrar";
+  return memberId === currentUserId ? "Tú" : "Otro integrante";
 }
 const formatCountdown = (seconds: number) =>
   `${Math.floor(seconds / 60).toString().padStart(2, "0")}:${(seconds % 60).toString().padStart(2, "0")}`;
@@ -229,6 +242,7 @@ export default function App() {
   const [recurringCategory, setRecurringCategory] = useState(expenseCategories[0]);
   const [recurringSaveBusy, setRecurringSaveBusy] = useState(false);
   const [processingRecurringId, setProcessingRecurringId] = useState<string | null>(null);
+  const [recurringPayers, setRecurringPayers] = useState<Record<string, string>>({});
   const [mobileNav, setMobileNav] = useState(false);
   const [sidebarExpanded, setSidebarExpanded] = useState(false);
   const [profileMenuOpen, setProfileMenuOpen] = useState(false);
@@ -251,7 +265,7 @@ export default function App() {
   const [form, setForm] = useState({
     title: "", amount: "", type: "expense" as "income" | "expense",
     category: "Otros", occurred_on: new Date().toISOString().slice(0, 10),
-    scope: "personal" as "personal" | "shared"
+    scope: "personal" as "personal" | "shared", paid_by: ""
   });
   const [pendingCount, setPendingCount] = useState(0);
   const [online, setOnline] = useState(navigator.onLine);
@@ -554,7 +568,7 @@ export default function App() {
       const [p, t, h, b, g, d, r] = await Promise.all([
         supabase.from("profiles").select("id,display_name,phone,address").eq("id", session.user.id).maybeSingle(),
         fetchAllTransactions(supabase),
-        supabase.from("household_members").select("household:households(id,name,invite_code,created_by)").limit(1).maybeSingle(),
+        supabase.from("household_members").select("household:households(id,name,invite_code,created_by,members:household_members(user_id,role))").limit(1).maybeSingle(),
         supabase.from("budgets").select("*").order("month", { ascending: false }),
         supabase.from("savings_goals").select("*").order("created_at", { ascending: false }),
         supabase.from("debt_accounts").select("*").order("due_date", { ascending: true }),
@@ -567,7 +581,14 @@ export default function App() {
       setDebts((d.data ?? []) as Debt[]);
       setRecurringItems((r.data ?? []) as RecurringItem[]);
       const relatedHousehold = h.data?.household;
-      setHousehold(Array.isArray(relatedHousehold) ? relatedHousehold[0] ?? null : relatedHousehold ?? null);
+      const currentHousehold = Array.isArray(relatedHousehold) ? relatedHousehold[0] ?? null : relatedHousehold ?? null;
+      setHousehold(currentHousehold ? {
+        id: currentHousehold.id,
+        name: currentHousehold.name,
+        invite_code: currentHousehold.invite_code,
+        created_by: currentHousehold.created_by,
+        members: currentHousehold.members ?? []
+      } : null);
       if (p.error || h.error || b.error || g.error || d.error || r.error) {
         setMessage(p.error?.message || h.error?.message || b.error?.message || g.error?.message || d.error?.message || r.error?.message || "");
       }
@@ -723,10 +744,17 @@ export default function App() {
     if (!form.title.trim() || !Number.isFinite(amount) || amount <= 0) {
       setMessage("Ingresá una descripción y un valor mayor que cero."); return;
     }
+    const sharedExpense = form.scope === "shared" && form.type === "expense";
+    const householdMemberIds = (household?.members ?? []).map((member) => member.user_id);
+    if (sharedExpense && (!household || !householdMemberIds.includes(form.paid_by))) {
+      setMessage("Seleccioná quién pagó el gasto compartido.");
+      return;
+    }
     const fields = {
       title: form.title.trim(), amount, type: form.type, category: form.category,
       occurred_on: form.occurred_on, scope: form.scope,
       household_id: form.scope === "shared" ? household?.id : null,
+      paid_by: sharedExpense ? form.paid_by : null,
     };
     if (editingTransaction) {
       if (!online) {
@@ -755,14 +783,14 @@ export default function App() {
       }
       setPendingCount((count) => count + 1);
       setShowForm(false);
-      setForm({ ...form, title: "", amount: "" });
+      setForm({ ...form, title: "", amount: "", paid_by: "" });
       setMessage("Movimiento guardado localmente. Pendiente de sincronización.");
       return;
     }
     const { error } = await supabase.from("transactions").upsert(payload, { onConflict: "owner_id,idempotency_key" });
     if (error) setMessage(error.message);
     else {
-      setShowForm(false); setForm({ ...form, title: "", amount: "" });
+      setShowForm(false); setForm({ ...form, title: "", amount: "", paid_by: "" });
       setMessage("Movimiento guardado."); await loadData();
     }
   }
@@ -775,7 +803,8 @@ export default function App() {
       type: transaction.type,
       category: transaction.category,
       occurred_on: transaction.occurred_on,
-      scope: transaction.scope
+      scope: transaction.scope,
+      paid_by: transaction.paid_by ?? ""
     });
     setShowForm(true);
   }
@@ -1029,6 +1058,12 @@ export default function App() {
       setMessage("Solo quien creó esta recurrencia puede registrarla.");
       return;
     }
+    const paidBy = recurringPayers[item.id];
+    if (item.scope === "shared" && item.type === "expense" &&
+        !(household?.members ?? []).some((member) => member.user_id === paidBy)) {
+      setMessage("Seleccioná quién pagó este gasto compartido.");
+      return;
+    }
     setProcessingRecurringId(item.id);
     try {
       const nextDate = nextRecurringDate(item.next_date, item.frequency);
@@ -1042,7 +1077,8 @@ export default function App() {
         category: item.category,
         occurred_on: item.next_date,
         scope: item.scope,
-        household_id: item.scope === "shared" ? item.household_id : null
+        household_id: item.scope === "shared" ? item.household_id : null,
+        paid_by: item.scope === "shared" && item.type === "expense" ? paidBy : null
       }, { onConflict: "owner_id,idempotency_key" });
       if (transactionError) {
         setMessage(transactionError.message);
@@ -1061,6 +1097,11 @@ export default function App() {
         await loadData();
         return;
       }
+      setRecurringPayers(current => {
+        const next = { ...current };
+        delete next[item.id];
+        return next;
+      });
       setMessage(`Movimiento registrado. Próxima fecha: ${new Date(`${nextDate}T12:00:00`).toLocaleDateString("es-CO")}.`);
       await loadData();
     } catch (error) {
@@ -1207,13 +1248,17 @@ export default function App() {
     : [];
   const currentMonthSharedExpenses = householdSharedExpenses.filter(t => t.occurred_on.slice(0, 7) === currentMonth);
   const currentMonthSharedExpenseShares = currentMonthSharedExpenses.reduce((totals, transaction) => {
-    const shares = splitSharedExpense(Number(transaction.amount), transaction.owner_id === session?.user?.id);
+    const shares = splitSharedExpense(Number(transaction.amount), transaction.paid_by, session?.user?.id);
+    const amount = Number(transaction.amount);
     return {
-      total: totals.total + shares.currentUserShare + shares.otherMemberShare,
-      currentUser: totals.currentUser + shares.currentUserShare,
-      otherMember: totals.otherMember + shares.otherMemberShare
+      total: totals.total + amount,
+      unassigned: totals.unassigned + (shares ? 0 : amount),
+      paidByCurrentUser: totals.paidByCurrentUser + (transaction.paid_by === session?.user?.id ? amount : 0),
+      currentUserShare: totals.currentUserShare + (shares?.currentUserShare ?? 0),
+      otherMemberShare: totals.otherMemberShare + (shares?.otherMemberShare ?? 0)
     };
-  }, { total: 0, currentUser: 0, otherMember: 0 });
+  }, { total: 0, unassigned: 0, paidByCurrentUser: 0, currentUserShare: 0, otherMemberShare: 0 });
+  const sharedNetBalance = currentMonthSharedExpenseShares.paidByCurrentUser - currentMonthSharedExpenseShares.currentUserShare;
   const todayDate = localDateString();
   const visibleRecurringItems = recurringItems.filter(item => scope === "all" || item.scope === scope);
   const dueRecurringItems = visibleRecurringItems.filter(item =>
@@ -1337,7 +1382,7 @@ export default function App() {
             </small>
           </div>
           {devMode && <span className="dev-mode-badge">MODO DEV</span>}
-          {canWrite && !["activity", "profile", "household", "settings", "recurring"].includes(view) && <button className="primary-btn top-add" onClick={() => {setEditingTransaction(null);setForm({...form,title:"",amount:""});setShowForm(true)}}><Plus size={17}/> Nuevo movimiento</button>}
+          {canWrite && !["activity", "profile", "household", "settings", "recurring"].includes(view) && <button className="primary-btn top-add" onClick={() => {setEditingTransaction(null);setForm({...form,title:"",amount:"",paid_by:""});setShowForm(true)}}><Plus size={17}/> Nuevo movimiento</button>}
         </header>
 
         {devMode && <div className="notice dev-mode-notice" role="status">
@@ -1462,11 +1507,13 @@ export default function App() {
               <div><span className="eyebrow">REPARTO 50/50</span><h2>Gastos compartidos</h2></div>
               <button type="button" className="text-btn" onClick={() => {setScope("shared");setView("transactions")}}>Ver todos</button>
             </div>
-            <p className="muted">Cada gasto se divide entre los dos integrantes. Si queda un peso impar, se asigna a quien registró el gasto.</p>
+            <p className="muted">El saldo se calcula con quién pagó, no con quién registró. Los gastos sin pagador asignado no se incluyen en el saldo.</p>
             <div className="shared-expense-summary">
               <div><small>Gasto compartido este mes</small><strong>{money(currentMonthSharedExpenseShares.total)}</strong></div>
-              <div><small>Tu parte</small><strong>{money(currentMonthSharedExpenseShares.currentUser)}</strong></div>
-              <div><small>Parte del otro integrante</small><strong>{money(currentMonthSharedExpenseShares.otherMember)}</strong></div>
+              <div><small>Pagaste tú</small><strong>{money(currentMonthSharedExpenseShares.paidByCurrentUser)}</strong></div>
+              <div><small>Tu parte asignada</small><strong>{money(currentMonthSharedExpenseShares.currentUserShare)}</strong></div>
+              <div><small>{sharedNetBalance > 0 ? "Te deben" : sharedNetBalance < 0 ? "Debes" : "Saldo neto"}</small><strong>{money(Math.abs(sharedNetBalance))}</strong></div>
+              {currentMonthSharedExpenseShares.unassigned > 0 && <div><small>Sin pagador asignado</small><strong>{money(currentMonthSharedExpenseShares.unassigned)}</strong></div>}
             </div>
             <TransactionList items={householdSharedExpenses.slice(0, 8)} userId={session?.user?.id} canManage={canManage} onEdit={editTransaction} onDelete={deleteTransaction}/>
           </>}
@@ -1539,6 +1586,7 @@ export default function App() {
                 <small className={due ? "recurring-due" : "muted"}>
                   {item.active ? `${dateStatus}: ${new Date(`${item.next_date}T12:00:00`).toLocaleDateString("es-CO")}` : "Pausado"}
                 </small>
+                {due && isOwner && canWrite && item.scope === "shared" && item.type === "expense" && <label>¿Quién pagó esta ocurrencia?<select className="shared-payer-select" value={recurringPayers[item.id] || ""} onChange={event => setRecurringPayers({...recurringPayers,[item.id]:event.target.value})}><option value="">Selecciona un integrante</option>{(household?.members ?? []).map(member=><option key={member.user_id} value={member.user_id}>{householdMemberLabel(member.user_id,session?.user?.id)}</option>)}</select></label>}
                 {due && isOwner && canWrite && <button type="button" className="primary-btn" disabled={!online || processingRecurringId !== null} onClick={() => {void recordRecurringItem(item)}}>
                   {processingRecurringId === item.id ? "Registrando…" : item.type === "expense" ? "Confirmar pago" : "Confirmar ingreso"}
                 </button>}
@@ -1640,6 +1688,7 @@ export default function App() {
           <label>Valor en pesos colombianos<input type="number" min="1" step="1" value={form.amount} onChange={e=>setForm({...form,amount:e.target.value})} placeholder="0" required/></label>
           <div className="form-row"><label>Categoría<select value={form.category} onChange={e=>setForm({...form,category:e.target.value})}>{transactionCategories.map(c=><option key={c}>{c}</option>)}</select></label><label>Fecha<input type="date" value={form.occurred_on} onChange={e=>setForm({...form,occurred_on:e.target.value})} required/></label></div>
           <label>Tipo de movimiento<select value={form.scope} onChange={e=>setForm({...form,scope:e.target.value as any})}><option value="personal">Personal — privado</option><option value="shared" disabled={!household}>Compartido — visible para el hogar</option></select></label>
+          {form.scope === "shared" && form.type === "expense" && household && <label>¿Quién pagó?<select value={form.paid_by} onChange={e=>setForm({...form,paid_by:e.target.value})} required><option value="">Selecciona un integrante</option>{household.members?.map(member=><option key={member.user_id} value={member.user_id}>{householdMemberLabel(member.user_id,session?.user?.id)}</option>)}</select></label>}
           {!household && <small className="field-hint">Primero creá o uníte a un espacio compartido para registrar gastos del hogar.</small>}
           <button className="primary-btn submit-btn">{editingTransaction ? <Check size={17}/> : <Plus size={17}/>} {editingTransaction ? "Guardar cambios" : "Guardar movimiento"}</button>
         </form>
@@ -1663,7 +1712,7 @@ function TransactionList({items,userId,canManage,onEdit,onDelete}:{
     const recordedByCurrentUser = transaction.owner_id === userId;
     const registrantLabel = transaction.scope === "personal" || recordedByCurrentUser ? "Tú" : "Otro integrante";
     const shares = sharedExpense
-      ? splitSharedExpense(Number(transaction.amount), recordedByCurrentUser)
+      ? splitSharedExpense(Number(transaction.amount), transaction.paid_by, userId)
       : null;
     return <div className="transaction-row" key={transaction.id}>
       <div className={`transaction-icon ${transaction.type}`}>{transaction.type === "income" ? <ArrowDownLeft/> : <ArrowUpRight/>}</div>
@@ -1671,6 +1720,7 @@ function TransactionList({items,userId,canManage,onEdit,onDelete}:{
         <strong>{transaction.title}</strong>
         <span>{transaction.category} · {new Date(`${transaction.occurred_on}T12:00:00`).toLocaleDateString("es-CO")} · {transaction.scope === "shared" ? "Compartido" : "Personal"}</span>
         <span className="shared-expense-detail">Registró: {registrantLabel}</span>
+        {sharedExpense && <span className="shared-expense-detail">Pagó: {householdMemberLabel(transaction.paid_by, userId)}</span>}
         {shares && <span className="shared-expense-detail">Tu parte: {money(shares.currentUserShare)} · Parte del otro integrante: {money(shares.otherMemberShare)}</span>}
       </div>
       <strong className={`transaction-amount ${transaction.type}`}>{transaction.type === "income" ? "+" : "−"}{money(Number(transaction.amount))}</strong>
