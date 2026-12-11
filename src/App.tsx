@@ -5,7 +5,7 @@ import {
   Wallet, ArrowDownLeft, ArrowUpRight, Users, UserRound, Plus,
   LogOut, LayoutDashboard, Receipt, PiggyBank, CalendarDays,
   Menu, X, TrendingUp, Eye, EyeOff, Copy, Check, Pencil, Trash2, History, RefreshCw,
-  ChevronLeft, ChevronRight, KeyRound, Phone, MapPin
+  KeyRound, Phone, MapPin, Settings, Sun, Moon, Palette
 } from "lucide-react";
 import "./dev-mode.css";
 
@@ -13,6 +13,7 @@ const DEV_MODE_STORAGE_KEY = "dev_mode_active";
 const SESSION_TIMEOUT_MS = 10 * 60 * 1000;
 const SESSION_WARNING_MS = 3 * 60 * 1000;
 const SESSION_EXPIRY_STORAGE_PREFIX = "session_expires_at:";
+const THEME_STORAGE_KEY = "mi-finanzas-theme";
 const devPassword = import.meta.env.VITE_DEV_PASSWORD || "MaiMaiDev";
 const MonthlyReport = lazy(() => import("./MonthlyReport").then(({ MonthlyReport }) => ({ default: MonthlyReport })));
 const formatAuthError = (message: string) =>
@@ -22,11 +23,12 @@ const formatAuthError = (message: string) =>
 
 type Profile = { id: string; display_name: string | null; phone: string | null; address: string | null };
 type Household = { id: string; name: string; invite_code: string; created_by: string };
+type ThemeId = "dark-emerald" | "dark-midnight" | "light-minimal" | "light-warm";
 type Tx = {
   id: string; owner_id: string; title: string; amount: number; type: "income" | "expense";
   category: string; occurred_on: string; scope: "personal" | "shared";
 };
-type View = "dashboard" | "transactions" | "household" | "budgets" | "goals" | "debts" | "activity" | "profile";
+type View = "dashboard" | "transactions" | "household" | "budgets" | "goals" | "debts" | "activity" | "profile" | "settings";
 type Budget = { id: string; owner_id: string; scope: "personal" | "shared"; category: string; month: string; amount: number };
 type Goal = { id: string; owner_id: string; scope: "personal" | "shared"; name: string; target_amount: number; saved_amount: number; target_date: string | null };
 type Debt = { id: string; owner_id: string; scope: "personal" | "shared"; creditor: string; original_amount: number; balance: number; interest_rate: number | null; due_date: string | null };
@@ -115,6 +117,12 @@ const money = (n: number) => new Intl.NumberFormat("es-CO", {
 }).format(n);
 const formatCountdown = (seconds: number) =>
   `${Math.floor(seconds / 60).toString().padStart(2, "0")}:${(seconds % 60).toString().padStart(2, "0")}`;
+const themeOptions: Array<{ id: ThemeId; name: string; description: string }> = [
+  { id: "dark-emerald", name: "Oscuro Esmeralda", description: "Verde bosque y acentos menta." },
+  { id: "dark-midnight", name: "Oscuro Medianoche", description: "Pizarra profunda con acentos cian." },
+  { id: "light-minimal", name: "Claro Minimalista", description: "Superficies blancas y verde bosque." },
+  { id: "light-warm", name: "Claro Cálido / Arena", description: "Tonos crema y acentos esmeralda." }
+];
 
 async function fetchAllTransactions(client: NonNullable<typeof supabase>): Promise<Tx[]> {
   const pageSize = 500;
@@ -160,7 +168,11 @@ export default function App() {
   const [editingGoal, setEditingGoal] = useState<Goal | null>(null);
   const [editingDebt, setEditingDebt] = useState<Debt | null>(null);
   const [mobileNav, setMobileNav] = useState(false);
-  const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
+  const [sidebarExpanded, setSidebarExpanded] = useState(false);
+  const [theme, setTheme] = useState<ThemeId>(() => {
+    const storedTheme = localStorage.getItem(THEME_STORAGE_KEY);
+    return themeOptions.find(option => option.id === storedTheme)?.id ?? "dark-emerald";
+  });
   const [showBalance, setShowBalance] = useState(true);
   const [household, setHousehold] = useState<Household | null>(null);
   const [editingHousehold, setEditingHousehold] = useState(false);
@@ -185,6 +197,7 @@ export default function App() {
   const timeoutSignOutStarted = useRef(false);
   const [devMode, setDevMode] = useState(() => sessionStorage.getItem(DEV_MODE_STORAGE_KEY) === "true");
   const canWrite = Boolean(supabase && session?.user);
+  const isDarkTheme = theme.startsWith("dark-");
 
   function activateDevMode() {
     sessionStorage.setItem(DEV_MODE_STORAGE_KEY, "true");
@@ -223,6 +236,15 @@ export default function App() {
     setSessionExpiresAt(expiresAt);
     setSessionRemaining(SESSION_TIMEOUT_MS / 1000);
     setSessionWarning(false);
+  }
+
+  function toggleColorMode() {
+    setTheme(currentTheme => {
+      if (currentTheme === "dark-midnight") return "light-warm";
+      if (currentTheme === "light-warm") return "dark-midnight";
+      if (currentTheme === "light-minimal") return "dark-emerald";
+      return "light-minimal";
+    });
   }
 
   async function exitDevMode() {
@@ -267,6 +289,11 @@ export default function App() {
       listener.subscription.unsubscribe();
     };
   }, []);
+
+  useEffect(() => {
+    document.documentElement.dataset.theme = theme;
+    localStorage.setItem(THEME_STORAGE_KEY, theme);
+  }, [theme]);
 
   useEffect(() => {
     const userId = session?.user?.id;
@@ -958,15 +985,16 @@ export default function App() {
   const canManage = Boolean(canWrite && online);
 
   return (
-    <div className={`app-shell${sidebarCollapsed ? " sidebar-collapsed" : ""}`}>
-      <aside className={`sidebar ${mobileNav ? "open" : ""}${sidebarCollapsed ? " collapsed" : ""}`}>
-        <div className="brand"><div className="brand-mark"><Wallet size={21}/></div><span>mi<span className="brand-accent">finanzas</span></span>
-          <button type="button" className="icon-btn sidebar-toggle" onClick={() => setSidebarCollapsed(value => !value)}
-            aria-label={sidebarCollapsed ? "Expandir menú" : "Plegar menú"} title={sidebarCollapsed ? "Expandir menú" : "Plegar menú"}>
-            {sidebarCollapsed ? <ChevronRight size={18}/> : <ChevronLeft size={18}/>}
-          </button>
-          <button className="icon-btn mobile-close" onClick={() => setMobileNav(false)}><X/></button>
-        </div>
+    <div className={`app-shell${sidebarExpanded ? " sidebar-expanded" : ""}`}>
+      <aside className={`sidebar${mobileNav ? " open" : ""}${sidebarExpanded ? " expanded" : ""}`}
+        onMouseEnter={() => setSidebarExpanded(true)}
+        onMouseLeave={() => setSidebarExpanded(false)}
+        onFocusCapture={() => setSidebarExpanded(true)}
+        onBlurCapture={event => {
+          const nextTarget = event.relatedTarget;
+          if (!(nextTarget instanceof Node) || !event.currentTarget.contains(nextTarget)) setSidebarExpanded(false);
+        }}>
+        <div className="brand"><div className="brand-mark"><Wallet size={21}/></div><span>mi<span className="brand-accent">finanzas</span></span></div>
         <div className="workspace-label">ESPACIO PERSONAL</div>
         <nav>
           <NavButton icon={<LayoutDashboard/>} label="Dashboard" active={view === "dashboard"} onClick={() => {setView("dashboard");setMobileNav(false)}}/>
@@ -993,25 +1021,35 @@ export default function App() {
               aria-label={`Quedan ${formatCountdown(sessionRemaining)} de sesión. Presiona para renovar por 10 minutos.`}
             ><RefreshCw size={13}/>{formatCountdown(sessionRemaining)}</button>}
           </div>
+          <div className="sidebar-quick-actions">
+            <NavButton icon={<Settings/>} label="Configuración" active={view === "settings"} onClick={() => {setView("settings");setMobileNav(false)}}/>
+            <button type="button" className="nav-button theme-toggle" onClick={toggleColorMode}
+              aria-label={isDarkTheme ? "Cambiar a modo claro" : "Cambiar a modo oscuro"}
+              title={isDarkTheme ? "Cambiar a modo claro" : "Cambiar a modo oscuro"}>
+              {isDarkTheme ? <Sun size={18}/> : <Moon size={18}/>}
+              <span>{isDarkTheme ? "Modo claro" : "Modo oscuro"}</span>
+            </button>
+          </div>
           {devMode
             ? <button className="nav-button" onClick={exitDevMode}><LogOut size={18}/><span>Salir del Modo Dev</span></button>
             : <button className="nav-button" onClick={() => {void signOut()}}><LogOut size={18}/><span>Cerrar sesión</span></button>}
         </div>
       </aside>
+      {mobileNav && <button type="button" className="sidebar-backdrop" aria-label="Cerrar menú" onClick={() => setMobileNav(false)}/>}
 
       <main className="main-area">
         <header className="topbar">
           <button className="icon-btn mobile-menu" onClick={() => setMobileNav(true)}><Menu/></button>
           <div>
             <span className="eyebrow">CONTROL FINANCIERO PERSONAL</span>
-            <h1>{view === "dashboard" ? "Resumen general" : view === "transactions" ? "Movimientos" : view === "budgets" ? "Presupuestos" : view === "goals" ? "Metas de ahorro" : view === "debts" ? "Deudas" : view === "activity" ? "Historial de actividad" : view === "profile" ? "Mi perfil" : "Espacio compartido"}</h1>
+            <h1>{view === "dashboard" ? "Resumen general" : view === "transactions" ? "Movimientos" : view === "budgets" ? "Presupuestos" : view === "goals" ? "Metas de ahorro" : view === "debts" ? "Deudas" : view === "activity" ? "Historial de actividad" : view === "profile" ? "Mi perfil" : view === "settings" ? "Configuración" : "Espacio compartido"}</h1>
             <small className={`sync-status ${devMode && !session ? "offline" : online ? "online" : "offline"}`}>
               {devMode && !session ? "Sin sesión Supabase" : online ? "Conectado" : "Sin conexión"}
               {session && pendingCount > 0 ? ` · ${pendingCount} pendiente${pendingCount === 1 ? "" : "s"}` : ""}
             </small>
           </div>
           {devMode && <span className="dev-mode-badge">MODO DEV</span>}
-          {canWrite && !["activity", "profile", "household"].includes(view) && <button className="primary-btn top-add" onClick={() => {setEditingTransaction(null);setForm({...form,title:"",amount:""});setShowForm(true)}}><Plus size={17}/> Nuevo movimiento</button>}
+          {canWrite && !["activity", "profile", "household", "settings"].includes(view) && <button className="primary-btn top-add" onClick={() => {setEditingTransaction(null);setForm({...form,title:"",amount:""});setShowForm(true)}}><Plus size={17}/> Nuevo movimiento</button>}
         </header>
 
         {devMode && <div className="notice dev-mode-notice" role="status">
@@ -1024,7 +1062,7 @@ export default function App() {
           <button type="button" onClick={renewSessionTimer}>Renovar</button>
         </div>}
 
-        {view !== "household" && view !== "activity" && view !== "profile" && <div className="scope-tabs">
+        {view !== "household" && view !== "activity" && view !== "profile" && view !== "settings" && <div className="scope-tabs">
           <button className={scope === "all" ? "selected" : ""} onClick={() => setScope("all")}>Todos</button>
           <button className={scope === "personal" ? "selected" : ""} onClick={() => setScope("personal")}>Personales</button>
           <button className={scope === "shared" ? "selected" : ""} onClick={() => setScope("shared")}>Compartidos</button>
@@ -1078,6 +1116,28 @@ export default function App() {
               onClick={() => {void requestPasswordRecovery(session?.user?.email || "")}}>
               <KeyRound size={16}/>{recoveryBusy ? "Enviando…" : "Enviar enlace para cambiar contraseña"}
             </button>
+          </div>
+        </section>}
+
+        {view === "settings" && <section className="panel full-panel settings-panel">
+          <div className="panel-heading"><div><span className="eyebrow">PERSONALIZACIÓN</span><h2>Apariencia y temas</h2></div><Palette className="section-icon"/></div>
+          <p className="muted">Elegí una paleta para Mi Finanzas. La preferencia queda guardada en este dispositivo.</p>
+          <div className="theme-grid">
+            {themeOptions.map(option => <button key={option.id} type="button"
+              className={`theme-option${theme === option.id ? " selected" : ""}`}
+              aria-pressed={theme === option.id}
+              onClick={() => setTheme(option.id)}>
+              <div className="theme-preview" data-theme={option.id} aria-hidden="true">
+                <span className="theme-preview-sidebar"/>
+                <span className="theme-preview-content">
+                  <span className="theme-preview-heading"/>
+                  <span className="theme-preview-card"/>
+                  <span className="theme-preview-card short"/>
+                </span>
+              </div>
+              <span className="theme-option-copy"><strong>{option.name}</strong><small>{option.description}</small></span>
+              <span className="theme-option-check">{theme === option.id ? <Check size={16}/> : null}</span>
+            </button>)}
           </div>
         </section>}
 
